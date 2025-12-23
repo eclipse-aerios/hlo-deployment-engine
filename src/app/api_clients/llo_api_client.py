@@ -7,6 +7,11 @@ import app.config as config
 from app.utils.log import get_app_logger
 from app.utils.decorators import catch_requests_exceptions
 from app.localAllocationManager.models import ServiceComponentParameters, Port, CliArgs, EnvVars, WgClientConf
+from app.utils.tools import k8s_name
+from app.localAllocationManager.models import (ServiceComponentParameters,
+                                               Port, CliArgs, EnvVars,
+                                               WgClientConf)
+
 from app.api_clients.cb_client import CBClient
 
 test_str = """
@@ -108,7 +113,7 @@ class LLORESTClient:
             requests.RequestException: If the DELETE request fails due to a network or timeout error.
         """
         # Construct the service name (as used in the CRD naming convention)
-        service_name = f'aeriOS-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
+        service_name = f'aeros-{k8s_name(scomponent_id.replace("urn:ngsi-ld:", ""))}'
 
         # Compose the REST API URL for the target orchestrator
         entity_url = f'{self.llo_rest_api_base_url}/{service_name}?type={llo_type}'
