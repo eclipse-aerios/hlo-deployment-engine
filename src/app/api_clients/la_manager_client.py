@@ -1,21 +1,21 @@
 '''
     Client to access Local Allocation Manager of selected domain.
-    Module which handles requests to selected aeriOS domain for workload palcement.
+    Module which handles requests to selected aerOS domain for workload palcement.
     Requests verify is set to False  
-      to avoid failing with self signed-certificates used for aeriOS domains in private LANs
+      to avoid failing with self signed-certificates used for aerOS domains in private LANs
     TBD: integrate remote pem files instead of using verify false
 '''
 import concurrent.futures
 import requests
 from app.utils.decorators import catch_requests_exceptions
-from app.app_models.py_files import hlo_pb2 as hlo
+from app.app_models.protobuf.generated import hlo_pb2 as hlo
 from app.localAllocationManager.models import ServiceComponentAllocation, InfrastructureElementCR
 from app.utils.log import get_app_logger
-import app.utils.continuum_utils as c_utils
+import app.services.continuum as c_utils
 from app.api_clients import k8s_shim_client
 from app.localAllocationManager.models import WgClientConf  #, ServiceComponentAllocation
 from app.config import DEV
-import app.app_models.aeriOS_continuum as aeriOS_c
+import app.app_models.aeros_continuum as aerOS_c
 
 
 class HLOALClient:
@@ -94,7 +94,11 @@ class HLOALClient:
         ports_list = []
 
         for port in scomponent_allocation.ports:
-            port_obj = {"number": port.number}
+            protocol_str = hlo.PortProtocol.Name(port.protocol)
+            port_obj = {
+                "number": port.number,
+                "protocol": protocol_str,
+            }
             ports_list.append(port_obj)
 
         cliargs_list = []
@@ -137,9 +141,7 @@ class HLOALClient:
             else:
                 self.logger.info("NETWORK: Not requested for this service")
 
-        payload = {
-            "service_component": allocation_obj_json.model_dump()
-        }
+        payload = {"service_component": allocation_obj_json.model_dump()}
         # If we have overlay, we need to add it to the payload
         # If overlay_conf is empty dict {}, we do not add it to the payload
         if overlay_conf:
@@ -151,7 +153,7 @@ class HLOALClient:
                                  timeout=15,
                                  verify=False)
         # From this point on we move to Local Allocation Manager component, i.e. REST API exposed
-        # response.raise_for_status()
+        response.raise_for_status()
         self.logger.info('HLOALClient response for create: %s',
                          response.json())
         if DEV:
@@ -171,7 +173,7 @@ class HLOALClient:
                                    headers=self.headers,
                                    timeout=15,
                                    verify=False)
-        # response.raise_for_status()
+        response.raise_for_status()
         return response.status_code
 
 
@@ -221,7 +223,7 @@ def submit_remote_allocations(hloalclients_list: list):
                 #     c_utils.set_service_component_status(
                 #         service_id=params['service_id'],
                 #         scomponent_id=params['scomponent_allocation'].id,
-                #         scomponent_status=aeriOS_c.ServiceComponentStatusEnum.
+                #         scomponent_status=aerOS_c.ServiceComponentStatusEnum.
                 #         FAILED)
             except Exception as exc:
                 logger.error(
@@ -230,8 +232,9 @@ def submit_remote_allocations(hloalclients_list: list):
                 c_utils.set_service_component_status(
                     service_id=params['service_id'],
                     scomponent_id=params['scomponent_allocation'].id,
-                    scomponent_status=aeriOS_c.ServiceComponentStatusEnum.FAILED
+                    scomponent_status=aerOS_c.ServiceComponentStatusEnum.FAILED
                 )
+
 
 # To test delays between allocation requests
 # import time
@@ -270,5 +273,5 @@ def submit_remote_allocations(hloalclients_list: list):
 #                 c_utils.set_service_component_status(
 #                     service_id=params['service_id'],
 #                     scomponent_id=params['scomponent_allocation'].id,
-#                     scomponent_status=aeriOS_c.ServiceComponentStatusEnum.FAILED
-                # )
+#                     scomponent_status=aerOS_c.ServiceComponentStatusEnum.FAILED
+# )

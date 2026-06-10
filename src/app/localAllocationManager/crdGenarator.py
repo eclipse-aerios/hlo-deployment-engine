@@ -1,13 +1,13 @@
 """
  Module to create CR for LLO API and thus for LLO
  Example:
-    apiVersion: llo.aeriOS-project.eu/v1alpha1
+    apiVersion: llo.aeros-project.eu/v1alpha1
     kind: ServiceComponentK8s
     metadata:
     labels:
         app.kubernetes.io/created-by: urn_ngsi-ld_LowLevelOrchestrator_NCSRD_01
         app.kubernetes.io/instance: urn_ngsi-ld_Service_05_Component_01
-        app.kubernetes.io/managed-by: aeriOS-project.eu
+        app.kubernetes.io/managed-by: aeros-project.eu
         app.kubernetes.io/name: urn_ngsi-ld_Service_05_Component_01
         app.kubernetes.io/part-of: urn_ngsi-ld_Service_05
     name: urn-ngsi-ld-service-05-component-01
@@ -41,11 +41,11 @@ class CRDGenerator:
 
     def __init__(self):
         self.data = {
-            "apiVersion": "llo.aeriOS-project.eu/v1alpha1",
+            "apiVersion": "llo.aeros-project.eu/v1alpha1",
             "kind": "ServiceComponentK8s",
             "metadata": {
                 "labels": {
-                    "app.kubernetes.io/managed-by": "aeriOS-project.eu",
+                    "app.kubernetes.io/managed-by": "aeros-project.eu",
                 },
             },
             "spec": {}
@@ -59,9 +59,9 @@ class CRDGenerator:
         Return CRD for LLO API
         """
         # Considered for next version
-        # svc_slug = service_slug(service_id)  # -> "aeriOS-sdk-app-d363"
+        # svc_slug = service_slug(service_id)  # -> "aeros-sdk-app-d363"
         # inst_slug = instance_slug(
-        #     obj.id)  # -> "aeriOS-sdk-app-d363-nginx-component
+        #     obj.id)  # -> "aeros-sdk-app-d363-nginx-component
 
         self.data["kind"] = obj.orchestration_type
 
@@ -77,14 +77,14 @@ class CRDGenerator:
         # store the full URNs in annotations (no 63-char limit)
         # Considered for future implementations
         # self.data["metadata"].setdefault("annotations", {})
-        # self.data["metadata"]["annotations"]["aeriOS.io/instance-urn"] = obj.id
+        # self.data["metadata"]["annotations"]["aeros.io/instance-urn"] = obj.id
         # self.data["metadata"]["annotations"][
-        #     "aeriOS.io/service-urn"] = service_id
+        #     "aeros.io/service-urn"] = service_id
 
         # A lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.',
         # and must start and end with an alphanumeric character
         self.data["metadata"][
-            "name"] = f'aeriOS-{k8s_name(obj.id.replace("urn:ngsi-ld:", ""))}' #f'aeriOS-{obj.id.replace("urn:ngsi-ld:", "").replace(":", "-").replace("_", "-").lower()}'
+            "name"] = f'aeros-{k8s_name(obj.id.replace("urn:ngsi-ld:", ""))}' #f'aeros-{obj.id.replace("urn:ngsi-ld:", "").replace(":", "-").replace("_", "-").lower()}'
         # Specs
         self.data["spec"]["selectedIE"] = {}
         self.data["spec"]["selectedIE"][
@@ -101,7 +101,7 @@ class CRDGenerator:
         self.data["spec"]["isJob"] = obj.isJob
         self.data["spec"]["ports"] = []
         for port in obj.ports:
-            port = {"number": port.number, "protocol": "TCP"}
+            port = {"number": port.number, "protocol": port.protocol}
             self.data["spec"]["ports"].append(port)
         self.data["spec"]["cliArgs"] = []
         for item in obj.cliArgs:

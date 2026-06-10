@@ -10,6 +10,7 @@ class Port(BaseModel):
     Exposing Port(s) for service component
     '''
     number: int
+    protocol: str
 
 
 class CliArgs(BaseModel):

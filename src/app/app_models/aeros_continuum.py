@@ -1,4 +1,4 @@
-""" Module with all aeriOS continumm models in pydantic"""
+""" Module with all aerOS continumm models in pydantic"""
 from typing import List, Literal, Optional
 from pydantic import BaseModel
 
@@ -15,7 +15,7 @@ class Area(BaseModel):
 
 class Organization(BaseModel):
     """
-    Pydantic representation of aeriOS Organization
+    Pydantic representation of aerOS Organization
     """
     id: str
     type: Literal["Organization"] = "Organization"
@@ -24,7 +24,7 @@ class Organization(BaseModel):
 
 class Domain(BaseModel):
     """
-    Pydantic representation of aeriOS continuum Domain
+    Pydantic representation of aerOS continuum Domain
     """
     id: str
     type: Literal["Domain"] = "Domain"
@@ -37,7 +37,7 @@ class Domain(BaseModel):
 
 class LowLevelOrchestrator(BaseModel):
     """
-    Pydantic representation of aeriOS LLO
+    Pydantic representation of aerOS LLO
     """
     id: str
     type: Literal["LowLevelOrchestrator"] = "LowLevelOrchestrator"
@@ -47,7 +47,7 @@ class LowLevelOrchestrator(BaseModel):
 
 class InfrastructureElement(BaseModel):
     """
-    Pydantic representation of aeriOS continuum IE
+    Pydantic representation of aerOS continuum IE
     """
     id: str
     type: Literal["InfrastructureElement"] = "InfrastructureElement"
@@ -86,7 +86,7 @@ class Service(BaseModel):
 
 class NetworkPort(BaseModel):
     """
-    aeriOS NetworkPort entity
+    aerOS NetworkPort entity
     """
     id: str
     type: Literal["NetworkPort"] = "NetworkPort"
@@ -96,14 +96,14 @@ class NetworkPort(BaseModel):
 
 class ServiceComponentStatus(BaseModel):
     """
-        aeriOS:RunningServiceComponent
-        aeriOS:StartingServiceComponent
-        aeriOS:OverloadServiceComponent
-        aeriOS:FailedServiceComponent
-        aeriOS:MigratingServiceComponent
-        aeriOS:LocatingServiceComponent
-        aeriOS:RemovingServiceComponent
-        aeriOS:FinishedServiceComponent   
+        aerOS:RunningServiceComponent
+        aerOS:StartingServiceComponent
+        aerOS:OverloadServiceComponent
+        aerOS:FailedServiceComponent
+        aerOS:MigratingServiceComponent
+        aerOS:LocatingServiceComponent
+        aerOS:RemovingServiceComponent
+        aerOS:FinishedServiceComponent   
     """
     id: str  # "urn:ngsi-ld:ServiceComponentStatus:Started"
     name: str

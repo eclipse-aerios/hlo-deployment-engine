@@ -2,8 +2,8 @@
  Module with funcions to check or update continuum state representations
 '''
 from app.api_clients.cb_client import CBClient
-from app.app_models.aeriOS_continuum import ServiceComponentStatusEnum as status
-from app.app_models.aeriOS_continuum import ServiceActionTypeEnum
+from app.app_models.aeros_continuum import ServiceComponentStatusEnum as status
+from app.app_models.aeros_continuum import ServiceActionTypeEnum
 from app.utils.log import get_app_logger
 
 logger = get_app_logger()
@@ -251,7 +251,11 @@ def get_ie_llo_type(ie_id: str, is_ie_local=True) -> str:
     tech = response.get("containerTechnology", "").strip()
 
     # Map known values
-    mapping = {"Kubernetes": "K8s", "Docker": "docker", "containerd": "containerd"}
+    mapping = {
+        "Kubernetes": "K8s",
+        "Docker": "docker",
+        "containerd": "containerd"
+    }
 
     return mapping.get(
         tech, tech)  # fallback: return original value if not in mapping
@@ -330,3 +334,18 @@ def service_handled(entity_id: str, action_type: str):
             }
         }
     cb_client.patch_entity(entity_id=entity_id, upd_object=data)
+
+
+def set_service_status(service_id: str,
+                       action_type: ServiceActionTypeEnum) -> None:
+    """
+    Set the action type for a service entity in the Context Broker.
+
+    :param service_id: NGSI-LD service entity ID
+    :param action_type: ServiceActionTypeEnum value to set
+    """
+    cb_client = CBClient()
+
+    data = {"actionType": {"type": "Property", "value": action_type}}
+
+    cb_client.patch_entity(entity_id=service_id, upd_object=data)

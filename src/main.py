@@ -4,17 +4,42 @@
 from app import app
 from app import config
 from app.utils.log import get_app_logger
+from app.utils.tools import check_health
 
 logger = get_app_logger()
 logger.info('** HLO Deployment engine started **')
 logger.info('Development Mode: %s', config.DEV)
 logger.info('CB_URL: %s', config.CB_URL)
 logger.info('CB_PORT: %s', config.CB_PORT)
+logger.info('LLO_URL: %s', config.LLO_REST_URL)
+logger.info('LLO_PORT: %s', config.LLO_REST_PORT)
 # logger.info("REDPANDA BROKER: %s", config.consumer_config['bootstrap.servers'])
 # logger.info("GROUP_ID: %s", config.consumer_config['group.id'])
 # logger.info("OFFSET_RESET: %s", config.consumer_config['auto.offset.reset'])
 logger.info("CONSUMER_TOPIC: %s", config.CONSUMER_TOPIC)
 logger.info("TOKEN_URL: %s", config.TOKEN_URL)
+
+
+def verify_service_health(url: str) -> None:
+    '''
+    Check API endpoints are healthy and log the results.
+    
+    :param url: Description
+    :type url: str
+    '''
+    ok, error = check_health(url)
+
+    if ok:
+        logger.info("Health check OK: %s", url)
+    else:
+        logger.error("Health check FAILED: %s (%s)", url, error)
+
+logger.info("Verifying LLO service health...")
+verify_service_health(config.LLO_REST_URL + ":" + config.LLO_REST_PORT +
+                      "/health")
+logger.info("Verifying k8s-shim service health...")
+verify_service_health(config.K8S_SHIM_URL + ":" + config.K8S_SHIM_PORT +
+                      "/health")
 
 if __name__ == "__main__":
     import uvicorn

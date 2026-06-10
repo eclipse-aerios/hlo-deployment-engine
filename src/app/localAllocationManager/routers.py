@@ -2,8 +2,8 @@
   Local Allocation Manager. 
   LCM of locally deployed service components. 
   Create YAML CR and submit to LLO REST API.
-  Exposes aeriOS REST API for local service component allocation.
-  aeriOS OpenAPI: https://aeriOS-public.pages.aeriOS-project.eu/openapis/#/hlo_al
+  Exposes aerOS REST API for local service component allocation.
+  aerOS OpenAPI: https://aeros-public.pages.aeros-project.eu/openapis/#/hlo_al
 '''
 import threading
 import yaml
@@ -12,14 +12,14 @@ from fastapi.responses import JSONResponse
 from app.api_clients import k8s_shim_client
 from app.localAllocationManager.models import ServiceComponentAllocation, \
     ServiceComponentParameters, ServiceComponentNotAllocated
-from app.utils import continuum_utils as manager_utils
+from app.services import continuum as manager_utils
 from app.api_clients.llo_api_client import LLORESTClient
 from app.utils.log import get_app_logger
 from app.loop import run
 from app.config import DEV
 from app.localAllocationManager import crdGenarator
 import app.localAllocationManager.models as LAModels
-import app.app_models.aeriOS_continuum as aeriOS_c
+import app.app_models.aeros_continuum as aeros_c
 
 logger = get_app_logger()
 
@@ -94,12 +94,12 @@ async def allocate_service_component(
                 service_id)
     logger.info("Status code from update is: %s", status_code)
     logger.info("Response is: %s", deployment_response)
-    # Update service component status in the aeriOS contiunuum
+    # Update service component status in the aerOS contiunuum
     if status_code == 201:
         manager_utils.set_service_component_status(
             service_id=service_id,
             scomponent_id=service_component.id,
-            scomponent_status=aeriOS_c.ServiceComponentStatusEnum.RUNNING)
+            scomponent_status=aeros_c.ServiceComponentStatusEnum.RUNNING)
         manager_utils.set_service_component_ie(
             service_id=service_id,
             scomponent_id=service_component.id,
@@ -115,7 +115,7 @@ async def allocate_service_component(
         manager_utils.set_service_component_status(
             service_id=service_id,
             scomponent_id=service_component.id,
-            scomponent_status=aeriOS_c.ServiceComponentStatusEnum.FAILED)
+            scomponent_status=aeros_c.ServiceComponentStatusEnum.FAILED)
         return JSONResponse(
             status_code=400,
             content={
@@ -233,7 +233,7 @@ async def deallocate_scomponents(service_id: str, service_component_id: str):
     manager_utils.set_service_component_status(
         service_id=service_id,
         scomponent_id=service_component_id,
-        scomponent_status=aeriOS_c.ServiceComponentStatusEnum.FINISHED)
+        scomponent_status=aeros_c.ServiceComponentStatusEnum.FINISHED)
     manager_utils.set_service_component_ie(service_id=service_id,
                                            scomponent_id=service_component_id,
                                            allocated_ie_id="urn:ngsi-ld:null")

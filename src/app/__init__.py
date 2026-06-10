@@ -16,4 +16,4 @@ app = FastAPI(title=FASTAPI_TITLE,
               version=FASTAPI_VERSION,
               docs_url=FASTAPI_DOCS_URL,
               openapi_url=FASTAPI_OPEN_API_URL)
-app.include_router(router=router, tags=["hlo-deplyment-engine"])
+app.include_router(router=router, tags=["hlo-local-allocation-engine"])

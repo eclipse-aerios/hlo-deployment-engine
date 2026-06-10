@@ -1,28 +1,26 @@
 '''
- aeriOS LLO REST API Client
+ aerOS LLO REST API Client
 '''
 from typing import Tuple, Dict, Any, List
 import requests
 import app.config as config
 from app.utils.log import get_app_logger
 from app.utils.decorators import catch_requests_exceptions
-from app.localAllocationManager.models import ServiceComponentParameters, Port, CliArgs, EnvVars, WgClientConf
 from app.utils.tools import k8s_name
 from app.localAllocationManager.models import (ServiceComponentParameters,
                                                Port, CliArgs, EnvVars,
                                                WgClientConf)
-
 from app.api_clients.cb_client import CBClient
 
 test_str = """
-apiVersion: llo.aeriOS-project.eu/v1alpha1
+apiVersion: llo.aeros-project.eu/v1alpha1
 kind: ServiceComponentK8s
 metadata:
   labels:
     app.kubernetes.io/name: component-1-of-the-service-1
     app.kubernetes.io/instance: urn_ngsi-ld_Service_1_Component_1
     app.kubernetes.io/part-of: urn_ngsi-ld_Service_1
-    app.kubernetes.io/managed-by: aeriOS-project.eu
+    app.kubernetes.io/managed-by: aeros-project.eu
     app.kubernetes.io/created-by: urn_ngsi-ld_LowLevelOrchestrator_2
   name: service-1-component-1
 spec:
@@ -133,7 +131,7 @@ class LLORESTClient:
           :param scomponent_id : the id of the service component quried
           :returns object with the parameters of the service component
         '''
-        service_name = f'aeriOS-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
+        service_name = f'aeros-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
         entity_url = f'{self.llo_rest_api_base_url}/{service_name}'
         response = requests.get(entity_url, headers=self.headers, timeout=15)
         response_json = response.json()
@@ -204,7 +202,7 @@ class LLORESTClient:
           :param scomponent_id : the id of the service component quried
           :returns object with the parameters of the wg sidecar of service component
         '''
-        service_name = f'aeriOS-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
+        service_name = f'aeros-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
         entity_url = f'{self.llo_rest_api_base_url}/{service_name}'
         response = requests.get(entity_url, headers=self.headers, timeout=15)
         response_json = response.json()

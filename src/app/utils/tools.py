@@ -1,9 +1,11 @@
 '''
 Some tools
 '''
+from typing import Tuple, Optional
 import subprocess
 import re
 import hashlib
+import requests
 
 
 def generate_wireguard_keys():
@@ -77,7 +79,7 @@ def _short_label(val: str, source_for_hash: str) -> str:
 
 
 def service_slug(service_urn: str) -> str:
-    # e.g. "urn:ngsi-ld:Service:aeriOS-sdk-app-d363" -> "aeriOS-sdk-app-d363"
+    # e.g. "urn:ngsi-ld:Service:aeros-sdk-app-d363" -> "aeros-sdk-app-d363"
     m = re.search(r"Service:([^:]+)", service_urn)
     return _slug(m.group(1) if m else service_urn)
 
@@ -91,6 +93,7 @@ def instance_slug(component_urn: str) -> str:
     if mc: parts.append(mc.group(1))
     candidate = _slug("-".join(parts) if parts else component_urn)
     return _short_label(candidate, component_urn)
+
 
 def k8s_name(raw: str) -> str:
     '''
@@ -116,3 +119,23 @@ def k8s_name(raw: str) -> str:
 
     # Kubernetes max length is 253 chars
     return name[:253]
+
+
+def check_health(url: str, timeout: float = 5.0) -> Tuple[bool, Optional[str]]:
+    '''
+    Check the health of a service by sending a GET request to the specified URL.
+    Returns a tuple (is_healthy, error_message) where is_healthy is True if the service is healthy (HTTP 200), 
+        and error_message contains details if not healthy or if an exception occurred.
+    :param url: The URL to check
+    :type url: str
+    :param timeout: The timeout for the HTTP request in seconds (default: 5.0)
+    :type timeout: float
+    :return: A tuple (is_healthy, error_message)
+    :rtype: Tuple[bool, Optional[str]]'''
+    try:
+        resp = requests.get(url, timeout=timeout)
+        if resp.status_code == 200:
+            return True, None
+        return False, f"HTTP {resp.status_code}"
+    except requests.RequestException as exc:
+        return False, str(exc)

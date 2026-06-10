@@ -7,7 +7,7 @@ import os
 # Set DEV to False when building production container images
 DEV = False
 if DEV:
-    # CB_URL = 'https://ncsrd-mvp-domain.aeriOS-project.eu'
+    # CB_URL = 'https://ncsrd-mvp-domain.aeros-project.eu'
     # CB_PORT = '443'
     # URL_VERSION = ''
     # Orion-LD configuration
@@ -15,11 +15,11 @@ if DEV:
     CB_PORT = '31026'  # <== exposed node port
     URL_VERSION = 'ngsi-ld/v1/'
     DEV_HLO_AL_URL = 'http://localhost'
-    # HLO_AL_URL = 'ncsrd-mvp-domain.aeriOS-project.eu'
+    # HLO_AL_URL = 'ncsrd-mvp-domain.aeros-project.eu'
     DEV_HLO_AL_PORT = '8082'
     # HLO_AL_PORT = '443'
     LLO_REST_URL = 'http://10.220.2.101'
-    LLO_REST_PORT = '30890'
+    LLO_REST_PORT = '31111'
     CONSUMER_TOPIC = 'allocator2deployment_dev'
     K8S_SHIM_URL = 'http://localhost'
     K8S_SHIM_PORT = '5000'
