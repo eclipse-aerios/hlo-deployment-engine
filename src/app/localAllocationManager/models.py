@@ -59,6 +59,8 @@ class ServiceComponentParameters(BaseModel):
     isPrivate: Optional[bool] = None
     repoUsername: Optional[str] = None
     repoPassword: Optional[str] = None
+    namespace: Optional[str] = None
+    timeout: Optional[str] = None
 
 
 class ServiceComponentAllocation(ServiceComponentParameters):
