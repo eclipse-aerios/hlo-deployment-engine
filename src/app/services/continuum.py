@@ -5,6 +5,7 @@ from app.api_clients.cb_client import CBClient
 from app.app_models.aeros_continuum import ServiceComponentStatusEnum as status
 from app.app_models.aeros_continuum import ServiceActionTypeEnum
 from app.utils.log import get_app_logger
+from app.utils import errors
 
 logger = get_app_logger()
 
@@ -45,12 +46,26 @@ def check_service_component_exists(service_id: str,
             # Check for allocating, removing, migrating
             if scomponent_json.get('serviceComponentStatus') in [
                     status.RUNNING, status.REMOVING, status.MIGRATING,
-                    status.OVERLOAD
+                    status.OVERLOAD, status.UPDATING
             ]:
                 return True
     except AttributeError:
         logger.exception('Failed to check service component exists')
     return False
+
+
+def get_service_component_for_update(service_id: str, scomponent_id: str):
+    """Validate update identity against the persisted component, without placement."""
+    component = CBClient().query_entity(
+        entity_id=scomponent_id, ngsild_params='format=simplified')
+    if (not isinstance(component, dict) or component.get("id") != scomponent_id
+            or component.get("service") != service_id):
+        raise errors.ResourceNotFoundError("Service component does not belong to this service")
+    if component.get("containerType") != "HelmChart":
+        raise errors.InvalidArgumentError("PATCH is supported only for existing Helm workloads")
+    if component.get("serviceComponentStatus") != status.UPDATING:
+        raise errors.ConflictError("Service component is not awaiting an update")
+    return component
 
 
 def set_service_component_status(service_id, scomponent_id,
@@ -221,6 +236,16 @@ def get_scompnent_hosting_ie(scomponent_id: str) -> str:
     if isinstance(response, dict):
         return response.get("infrastructureElement", "")
     return ""
+
+
+def get_service_component_container_type(scomponent_id: str) -> str:
+    """Read persisted workload type independently of the hosting IE technology."""
+    response = CBClient().query_entity_attrs(
+        entity_id=scomponent_id, attrs_list=["containerType"],
+        ngsi_ld_params="format=simplified")
+    if isinstance(response, dict):
+        return response.get("containerType") or "Docker"
+    return "Docker"
 
 
 def get_ie_llo_type(ie_id: str, is_ie_local=True) -> str:

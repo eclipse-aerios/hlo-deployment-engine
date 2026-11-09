@@ -158,6 +158,24 @@ def _handle_plan_build_failure(input_protbuf_msg, ex: Exception) -> None:
             0].new_allocated_service_component
         service_id = first_service_component.service.id
 
+        updating = []
+        for allocation in allocations:
+            try:
+                component_status = continuum.get_service_component_status(
+                    allocation.new_allocated_service_component.id)
+            except errors.aeriosError:
+                logger.warning("Cannot read component status while identifying failed update targets")
+                continue
+            if component_status == aerOS_c.ServiceComponentStatusEnum.UPDATING:
+                updating.append(allocation)
+        if updating:
+            for allocation in updating:
+                _set_update_component_status(
+                    service_id=service_id,
+                    scomponent_id=allocation.new_allocated_service_component.id,
+                    scomponent_status=aerOS_c.ServiceComponentStatusEnum.FAILED)
+            return
+
         action_type, _has_overlay = continuum.get_service_action_type(
             service_id)
 
@@ -283,6 +301,21 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
     orchestrated_service_id = first_service_component.service.id
     orchestration_action_type, has_overlay = continuum.get_service_action_type(
         orchestrated_service_id)
+    component_statuses = {
+        item.new_allocated_service_component.id: continuum.get_service_component_status(
+            service_component_id=item.new_allocated_service_component.id)
+        for item in input_protbuf_msg.service_component_allocations
+    }
+    updating_components = [identifier for identifier, status in component_statuses.items()
+                           if status == aerOS_c.ServiceComponentStatusEnum.UPDATING]
+
+    if updating_components and has_overlay:
+        raise errors.InvalidArgumentError("Helm updates do not support HLO overlay networking")
+
+    if (has_overlay and orchestration_action_type == aerOS_c.ServiceActionTypeEnum.DEPLOYING
+            and any(item.new_allocated_service_component.containerType == "HelmChart"
+                    for item in input_protbuf_msg.service_component_allocations)):
+        raise errors.InvalidArgumentError("Helm workloads do not support HLO overlay networking")
 
     host_domain_pk = None
     host_domain_url = None
@@ -343,8 +376,24 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
 
     for allocation_component in input_protbuf_msg.service_component_allocations:
         scomponent_id = allocation_component.new_allocated_service_component.id
+        service_component_status = component_statuses[scomponent_id]
+        if updating_components and service_component_status != aerOS_c.ServiceComponentStatusEnum.UPDATING:
+            continue
+        # A subset PATCH includes unrelated RUNNING components with no actionable
+        # allocation metadata. Classify those before any IE or domain lookup.
+        if service_component_status not in (
+                aerOS_c.ServiceComponentStatusEnum.STARTING,
+                aerOS_c.ServiceComponentStatusEnum.REMOVING,
+                aerOS_c.ServiceComponentStatusEnum.OVERLOAD,
+                aerOS_c.ServiceComponentStatusEnum.UPDATING):
+            continue
         selected_ie_id = (allocation_component.new_allocated_service_component.
                           infrastructure_element.id)
+
+        if service_component_status == aerOS_c.ServiceComponentStatusEnum.UPDATING:
+            if (allocation_component.new_allocated_service_component.containerType != "HelmChart"
+                    or not selected_ie_id):
+                raise errors.InvalidArgumentError("Helm updates require the existing assigned IE")
 
         if DEV:
             logger.info(
@@ -360,6 +409,10 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
             selected_domain_url = domain_info
             selected_domain_pk = None
 
+        if (service_component_status == aerOS_c.ServiceComponentStatusEnum.UPDATING
+                and not selected_domain_url):
+            raise errors.InvalidArgumentError("Assigned Helm IE has no destination domain")
+
         if DEV:
             logger.info("Using development HLO_AL")
             local_allocation_client = HLOALClient(
@@ -367,15 +420,24 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
         else:
             local_allocation_client = HLOALClient(selected_domain_url)
 
-        service_component_status = continuum.get_service_component_status(
-            service_component_id=scomponent_id)
         logger.info(
             "Service component status received for %s: %s",
             scomponent_id,
             service_component_status,
         )
 
-        if service_component_status == aerOS_c.ServiceComponentStatusEnum.REMOVING:
+        if service_component_status == aerOS_c.ServiceComponentStatusEnum.UPDATING:
+            component_level_calls.append({
+                "client": local_allocation_client,
+                "method_name": "request_update_scompenent",
+                "service_component_id": scomponent_id,
+                "kwargs": {
+                    "service_id": orchestrated_service_id,
+                    "scomponent_allocation": allocation_component.new_allocated_service_component,
+                },
+            })
+
+        elif service_component_status == aerOS_c.ServiceComponentStatusEnum.REMOVING:
             logger.info("Deallocating %s: %s", scomponent_id,
                         allocation_component)
             component_level_calls.append({
@@ -484,7 +546,8 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
 
             remote_wg_client_conf = llo_api_client.LLORESTClient(
             ).get_network_overlay_deployment_parameters(
-                scomponent_id=scomponent_id)
+                scomponent_id=scomponent_id,
+                llo_type=continuum.get_ie_llo_type(overloaded_ie_id, is_ie_local=False))
 
             if DEV:
                 logger.info(
@@ -519,6 +582,7 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
         "wg_dns_server_overlay_ip": wg_dns_server_overlay_ip,
         "service_level_calls": service_level_calls,
         "component_level_calls": component_level_calls,
+        "updating_components": updating_components,
     }
 
     if DEV:
@@ -738,12 +802,41 @@ def _execute_execution_plan(plan):
     return result
 
 
+def _set_update_component_status(service_id, scomponent_id, scomponent_status):
+    """Keep one failed broker write from suppressing other update results."""
+    try:
+        continuum.set_service_component_status(
+            service_id=service_id, scomponent_id=scomponent_id,
+            scomponent_status=scomponent_status)
+    except Exception:
+        logger.exception("Failed to record update result for component %s", scomponent_id)
+
+
 def _finalize_execution_result(plan, result) -> None:
     """
     Finalize service/component status after execution.
     """
     service_id = plan["service_id"]
     action_type = plan["action_type"]
+
+    updating = set(plan.get("updating_components", []))
+    if updating:
+        # PATCH has no service-level placement/finalization action. Its results
+        # affect only the requested components; local PUT already preserved IEs.
+        for item in result.get("component_level_results", []):
+            if item["service_component_id"] in updating:
+                _set_update_component_status(
+                    service_id=service_id,
+                    scomponent_id=item["service_component_id"],
+                    scomponent_status=(aerOS_c.ServiceComponentStatusEnum.RUNNING
+                                      if item["success"]
+                                      else aerOS_c.ServiceComponentStatusEnum.FAILED))
+        if result.get("service_level_failure"):
+            for scomponent_id in updating:
+                _set_update_component_status(
+                    service_id=service_id, scomponent_id=scomponent_id,
+                    scomponent_status=aerOS_c.ServiceComponentStatusEnum.FAILED)
+        return
 
     # 1. Fatal service-level failure
     if result.get("service_level_failure"):

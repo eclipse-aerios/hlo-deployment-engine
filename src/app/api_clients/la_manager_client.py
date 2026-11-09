@@ -11,6 +11,7 @@ from app.utils.decorators import catch_requests_exceptions
 from app.app_models.protobuf.generated import hlo_pb2 as hlo
 from app.localAllocationManager.models import ServiceComponentAllocation, InfrastructureElementCR
 from app.utils.log import get_app_logger
+from app.utils.errors import InvalidArgumentError
 import app.services.continuum as c_utils
 from app.api_clients import k8s_shim_client
 from app.localAllocationManager.models import WgClientConf  #, ServiceComponentAllocation
@@ -83,8 +84,40 @@ class HLOALClient:
             parts = scomponent_id.split(':')
             service_id = ':'.join(parts[:4])
 
+        allocation_obj_json = self._allocation_parameters(scomponent_allocation, overlay_conf)
+        allocate_url = f'{self.api_url}/hlo_al/services/{service_id}'
+
+        if DEV:
+            self.logger.info("SCOMPONENT: %s", allocation_obj_json.model_dump_json())
+            if overlay_conf:
+                self.logger.info("NETWORK: %s", overlay_conf.model_dump_json())
+            else:
+                self.logger.info("NETWORK: Not requested for this service")
+
+        payload = {"service_component": allocation_obj_json.model_dump()}
+        if overlay_conf:
+            payload["scomponent_network_conf"] = overlay_conf.model_dump()
+        response = requests.post(url=allocate_url,
+                                 json=payload,
+                                 headers=self.headers,
+                                 timeout=15,
+                                 verify=False)
+        response.raise_for_status()
+        self.logger.info('HLOALClient response for create: %s', response.json())
+        if DEV:
+            self.logger.info('Headers: %s', response.headers)
+        return response
+
+    def _allocation_parameters(self, scomponent_allocation, overlay_conf=None):
+        """Keep CREATE and UPDATE on the same Eclipse domain request model."""
         expected_orchestration_type = scomponent_allocation.infrastructure_element.container_technology
-        if expected_orchestration_type == "Kubernetes":
+        if scomponent_allocation.containerType == "HelmChart":
+            if expected_orchestration_type != "Kubernetes":
+                raise InvalidArgumentError("Helm workloads require a Kubernetes target")
+            if scomponent_allocation.isJob or overlay_conf:
+                raise InvalidArgumentError("Helm workloads do not support HLO jobs or overlay networking")
+            orchestrator_config = "ServiceComponentHelm"
+        elif expected_orchestration_type == "Kubernetes":
             orchestrator_config = "ServiceComponentK8s"
         elif expected_orchestration_type == "Docker":
             orchestrator_config = "ServiceComponentDocker"
@@ -115,7 +148,7 @@ class HLOALClient:
             "id": scomponent_allocation.infrastructure_element.id
         }
         ie_cr = InfrastructureElementCR(**infrastructure_element_json)
-        allocation_obj_json = ServiceComponentAllocation(
+        return ServiceComponentAllocation(
             id=scomponent_allocation.id,
             orchestration_type=orchestrator_config,
             image=scomponent_allocation.image,
@@ -129,35 +162,25 @@ class HLOALClient:
             isJob=scomponent_allocation.isJob,
             isPrivate=scomponent_allocation.is_private,
             repoUsername=scomponent_allocation.credentials.username,
-            repoPassword=scomponent_allocation.credentials.password)
+            repoPassword=scomponent_allocation.credentials.password,
+            namespace=scomponent_allocation.namespace or None,
+            timeout=scomponent_allocation.timeout or None)
 
-        allocate_url = f'{self.api_url}/hlo_al/services/{service_id}'
-
-        if DEV:
-            self.logger.info("SCOMPONENT: %s",
-                             allocation_obj_json.model_dump_json())
-            if overlay_conf:
-                self.logger.info("NETWORK: %s", overlay_conf.model_dump_json())
-            else:
-                self.logger.info("NETWORK: Not requested for this service")
-
-        payload = {"service_component": allocation_obj_json.model_dump()}
-        # If we have overlay, we need to add it to the payload
-        # If overlay_conf is empty dict {}, we do not add it to the payload
-        if overlay_conf:
-            payload["scomponent_network_conf"] = overlay_conf.model_dump()
-
-        response = requests.post(url=allocate_url,
-                                 json=payload,
-                                 headers=self.headers,
-                                 timeout=15,
-                                 verify=False)
-        # From this point on we move to Local Allocation Manager component, i.e. REST API exposed
+    @catch_requests_exceptions
+    def request_update_scompenent(self, scomponent_allocation: hlo.ServiceComponent,
+                                  service_id: str = ""):
+        """Update an assigned Helm workload through the existing domain API."""
+        if scomponent_allocation.containerType != "HelmChart":
+            raise InvalidArgumentError("PATCH is supported only for Helm workloads")
+        if not scomponent_allocation.infrastructure_element.id:
+            raise InvalidArgumentError("Helm updates require an existing assigned IE")
+        allocation = self._allocation_parameters(scomponent_allocation)
+        service_id = service_id or scomponent_allocation.service.id
+        response = requests.put(
+            url=f'{self.api_url}/hlo_al/services/{service_id}',
+            json={"service_component": allocation.model_dump()},
+            headers=self.headers, timeout=15, verify=False)
         response.raise_for_status()
-        self.logger.info('HLOALClient response for create: %s',
-                         response.json())
-        if DEV:
-            self.logger.info('Headers: %s', response.headers)
         return response
 
     @catch_requests_exceptions

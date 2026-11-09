@@ -29,6 +29,7 @@
         protocol: TCP
     selectedIE: urn:ngsi-ld:IE:ncsrd-w1
 """
+import json
 from app.localAllocationManager.models import ServiceComponentAllocation, WgClientConf
 from app.utils.tools import short_label, k8s_name
     # service_slug, instance_slug, _slug, _short_label
@@ -63,6 +64,7 @@ class CRDGenerator:
         # inst_slug = instance_slug(
         #     obj.id)  # -> "aeros-sdk-app-d363-nginx-component
 
+        self.data["spec"] = {}
         self.data["kind"] = obj.orchestration_type
 
         self.data["metadata"]["labels"][
@@ -91,6 +93,34 @@ class CRDGenerator:
             "id"] = obj.infrastructure_element.id  #replace("InfrastructureElement", "IE")
         self.data["spec"]["selectedIE"][
             "hostname"] = obj.infrastructure_element.hostname
+        if obj.orchestration_type == "ServiceComponentHelm":
+            if obj_net is not None or obj.isJob:
+                raise ValueError("Helm workloads do not support HLO jobs or overlay networking")
+            registry, separator, chart = obj.image.partition('|')
+            chart_name, has_version, chart_tag = chart.partition(':')
+            if not separator or not registry or not chart_name or (has_version and not chart_tag):
+                raise ValueError("Helm chart reference must be repository|chart[:version]")
+            # The Helm CR contract uses the IE as a domain reference, without node placement.
+            self.data["spec"]["selectedIE"] = {"id": obj.infrastructure_element.id}
+            self.data["spec"]["repoUrl"] = registry
+            self.data["spec"]["chart"] = chart_name
+            if has_version:
+                self.data["spec"]["version"] = chart_tag
+            if obj.namespace:
+                self.data["spec"]["namespace"] = obj.namespace
+            if obj.timeout:
+                self.data["spec"]["timeout"] = obj.timeout
+            if obj.isPrivate:
+                self.data["spec"]["username"] = obj.repoUsername
+                self.data["spec"]["password"] = obj.repoPassword
+            values = [item.value for item in (obj.envVars or []) if item.key == "VALUES"]
+            if len(values) > 1:
+                raise ValueError("Helm workloads require at most one VALUES entry")
+            value = values[0] if values and values[0] else '{}'
+            if not isinstance(json.loads(value), dict):
+                raise ValueError("Helm VALUES must contain a JSON object")
+            self.data["spec"]["envVars"] = value
+            return self.data
         self.data["spec"]["image"] = obj.image
         if obj.isPrivate:
             self.data["spec"]["imageRegistry"] = {

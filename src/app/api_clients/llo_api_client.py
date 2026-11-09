@@ -2,11 +2,13 @@
  aerOS LLO REST API Client
 '''
 from typing import Tuple, Dict, Any, List
+import json
 import requests
 import app.config as config
 from app.utils.log import get_app_logger
 from app.utils.decorators import catch_requests_exceptions
 from app.utils.tools import k8s_name
+from app.utils.errors import ServiceUnavailableError
 from app.localAllocationManager.models import (ServiceComponentParameters,
                                                Port, CliArgs, EnvVars,
                                                WgClientConf)
@@ -88,6 +90,17 @@ class LLORESTClient:
         return response.status_code, response.json()
 
     @catch_requests_exceptions
+    def update_deployment(self, service_component_name: str, yaml_str: str) -> int:
+        """Submit only the existing Helm CR spec; SAFE LLO returns an empty 204."""
+        response = requests.patch(
+            f'{self.llo_rest_api_base_url}/{service_component_name}?type=helm',
+            data=yaml_str, headers=self.headers, timeout=15)
+        response.raise_for_status()
+        if response.status_code != 204:
+            raise ServiceUnavailableError("LLO did not acknowledge the Helm update with HTTP 204")
+        return response.status_code
+
+    @catch_requests_exceptions
     def request_delete_deployment(self,
                                   scomponent_id: str,
                                   llo_type: str = 'k8s') -> int:
@@ -125,18 +138,44 @@ class LLORESTClient:
 
     @catch_requests_exceptions
     def get_deployment_parameters(
-            self, scomponent_id: str) -> ServiceComponentParameters:
+            self, scomponent_id: str, llo_type: str = None) -> ServiceComponentParameters:
         '''
           GET Deployment (service component) parametrs
           :param scomponent_id : the id of the service component quried
           :returns object with the parameters of the service component
         '''
-        service_name = f'aeros-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
+        if llo_type == "helm":
+            service_name = f'aeros-{k8s_name(scomponent_id.replace("urn:ngsi-ld:", ""))}'
+        else:
+            service_name = f'aeros-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
         entity_url = f'{self.llo_rest_api_base_url}/{service_name}'
+        if llo_type:
+            # An explicit selector also preserves image GET when the LLO defaults to Helm.
+            entity_url += f'?type={llo_type}'
         response = requests.get(entity_url, headers=self.headers, timeout=15)
         response_json = response.json()
         if not "spec" in response_json.keys():
             return None
+        if llo_type == "helm":
+            if response_json.get("kind") != "ServiceComponentHelm":
+                raise ValueError("LLO returned a non-Helm resource for a Helm component")
+            spec = response_json["spec"]
+            ie_id = spec["selectedIE"]["id"]
+            ie_json = CBClient().query_entity(ie_id, ngsild_params="format=simplified")
+            chart_reference = f'{spec["repoUrl"]}|{spec["chart"]}'
+            if spec.get("version"):
+                chart_reference += f':{spec["version"]}'
+            values = spec.get("envVars") or '{}'
+            if not isinstance(json.loads(values), dict):
+                raise ValueError("LLO Helm VALUES must contain a JSON object")
+            return ServiceComponentParameters(
+                image=chart_reference, envVars=[EnvVars(key="VALUES", value=values)],
+                infrastructure_element={"id": ie_id, "hostname": ie_json["hostname"]},
+                orchestration_type="ServiceComponentHelm",
+                llo_id=ie_json["lowLevelOrchestrator"], exposePorts=False, isJob=False,
+                isPrivate=bool(spec.get("username") or spec.get("password")),
+                repoUsername=spec.get("username"), repoPassword=spec.get("password"),
+                namespace=spec.get("namespace"), timeout=spec.get("timeout"))
         infrastructure_element = response_json["spec"]["selectedIE"]
         image = response_json["spec"]["image"]
         isjob = response_json["spec"]["isJob"]
@@ -196,14 +235,14 @@ class LLORESTClient:
 
     @catch_requests_exceptions
     def get_network_overlay_deployment_parameters(
-            self, scomponent_id: str) -> ServiceComponentParameters:
+            self, scomponent_id: str, llo_type: str = 'k8s') -> ServiceComponentParameters:
         '''
           GET Deployment (service component) parametrs
           :param scomponent_id : the id of the service component quried
           :returns object with the parameters of the wg sidecar of service component
         '''
         service_name = f'aeros-{scomponent_id.replace("urn:ngsi-ld:", "").replace(":", "-").lower()}'
-        entity_url = f'{self.llo_rest_api_base_url}/{service_name}'
+        entity_url = f'{self.llo_rest_api_base_url}/{service_name}?type={llo_type}'
         response = requests.get(entity_url, headers=self.headers, timeout=15)
         response_json = response.json()
         network_conf = response_json["spec"]["networkOverlay"]

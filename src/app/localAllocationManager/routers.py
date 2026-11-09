@@ -15,6 +15,7 @@ from app.localAllocationManager.models import ServiceComponentAllocation, \
 from app.services import continuum as manager_utils
 from app.api_clients.llo_api_client import LLORESTClient
 from app.utils.log import get_app_logger
+from app.utils import errors
 from app.loop import run
 from app.config import DEV
 from app.localAllocationManager import crdGenarator
@@ -36,6 +37,15 @@ async def kafka_loop():
 
 
 router = APIRouter(on_startup=[kafka_loop])
+
+
+def _update_http_error(exc):
+    code = {
+        errors.InvalidArgumentError: 400, errors.UnauthenticatedError: 401,
+        errors.PermissionDeniedError: 403, errors.ResourceNotFoundError: 404,
+        errors.ConflictError: 409, errors.ServiceUnavailableError: 503,
+    }.get(type(exc), 502)
+    return HTTPException(status_code=code, detail=str(exc))
 
 
 @router.post("/hlo_al/services/{service_id}",
@@ -72,12 +82,21 @@ async def allocate_service_component(
         raise HTTPException(status_code=409,
                             detail="Service component already exists")
 
+    if service_component.orchestration_type == "ServiceComponentHelm":
+        if manager_utils.get_ie_llo_type(service_component.infrastructure_element.id) != "K8s":
+            raise HTTPException(status_code=400, detail="Helm workloads require a Kubernetes target")
+
     # Request for CR yaml file
     crd_genarator = crdGenarator.CRDGenerator()
-    yaml_json = crd_genarator.generate_crd_object(
-        obj=service_component,
-        obj_net=scomponent_network_conf,
-        service_id=service_id)
+    try:
+        yaml_json = crd_genarator.generate_crd_object(
+            obj=service_component,
+            obj_net=scomponent_network_conf,
+            service_id=service_id)
+    except ValueError as exc:
+        if service_component.orchestration_type != "ServiceComponentHelm":
+            raise
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     yaml_obj = yaml.dump(yaml_json)
     logger.info("YAML_Object: %s", yaml_obj)
     # Send for LLO REST API
@@ -124,6 +143,43 @@ async def allocate_service_component(
             })
 
 
+@router.put("/hlo_al/services/{service_id}")
+async def update_service_component(
+        service_id: str, service_component: ServiceComponentAllocation,
+        scomponent_network_conf: LAModels.WgClientConf = None):
+    """Update the assigned Helm resource and report submission, not readiness."""
+    try:
+        existing = manager_utils.get_service_component_for_update(service_id, service_component.id)
+        if service_component.orchestration_type != "ServiceComponentHelm":
+            raise errors.InvalidArgumentError("PATCH is supported only for Helm workloads")
+        if existing.get("infrastructureElement") != service_component.infrastructure_element.id:
+            raise errors.InvalidArgumentError("PATCH cannot change the assigned infrastructure element")
+        if manager_utils.get_ie_llo_type(service_component.infrastructure_element.id) != "K8s":
+            raise errors.InvalidArgumentError("Helm workloads require a Kubernetes target")
+        cr = crdGenarator.CRDGenerator().generate_crd_object(
+            obj=service_component, service_id=service_id, obj_net=scomponent_network_conf)
+    except errors.aeriosError as exc:
+        raise _update_http_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        LLORESTClient().update_deployment(
+            service_component_name=cr["metadata"]["name"],
+            yaml_str=yaml.safe_dump(cr["spec"], sort_keys=False))
+    except errors.aeriosError as exc:
+        try:
+            manager_utils.set_service_component_status(
+                service_id, service_component.id, aeros_c.ServiceComponentStatusEnum.FAILED)
+        except Exception:
+            logger.exception("Failed to record failed Helm update for component %s", service_component.id)
+        raise _update_http_error(exc) from exc
+
+    manager_utils.set_service_component_status(
+        service_id, service_component.id, aeros_c.ServiceComponentStatusEnum.RUNNING)
+    return {"status": "Helm update submitted"}
+
+
 @router.get(
     "/hlo_al/services/{service_id}/service_components/{service_component_id}",
     responses={
@@ -151,8 +207,15 @@ async def get_scomponent_parameters(service_id: str,
         raise HTTPException(status_code=404,
                             detail="Service Component not Allocated")
     llo_client = LLORESTClient()
+    workload_type = manager_utils.get_service_component_container_type(service_component_id)
+    if workload_type == "HelmChart":
+        llo_type = "helm"
+    else:
+        hosting_ie = manager_utils.get_scompnent_hosting_ie(service_component_id)
+        llo_type = manager_utils.get_ie_llo_type(hosting_ie)
     deployment_parametrs = llo_client.get_deployment_parameters(
-        scomponent_id=service_component_id)
+        scomponent_id=service_component_id,
+        llo_type=llo_type)
     if not deployment_parametrs:
         raise HTTPException(status_code=404,
                             detail="Service Component not Allocated [LLO]")
@@ -211,13 +274,20 @@ async def deallocate_scomponents(service_id: str, service_component_id: str):
     if not service_exists:
         raise HTTPException(status_code=404,
                             detail="Service Component not allocated")
-    hosting_ie = manager_utils.get_scompnent_hosting_ie(
-        scomponent_id=service_component_id)
-    llo_type = manager_utils.get_ie_llo_type(hosting_ie)
+    workload_type = manager_utils.get_service_component_container_type(service_component_id)
+    if workload_type == "HelmChart":
+        llo_type = "helm"
+    else:
+        hosting_ie = manager_utils.get_scompnent_hosting_ie(
+            scomponent_id=service_component_id)
+        llo_type = manager_utils.get_ie_llo_type(hosting_ie)
 
     llo_client = LLORESTClient()
     status_code = llo_client.request_delete_deployment(
         scomponent_id=service_component_id, llo_type=llo_type)
+
+    if llo_type == "helm" and status_code not in (200, 204):
+        raise HTTPException(status_code=502, detail="LLO failed to delete the Helm resource")
 
     # logger.info('LLO REST API Response for service: %s, the component:',
     #             service_id)
