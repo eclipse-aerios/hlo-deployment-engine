@@ -7,12 +7,14 @@
 '''
 import threading
 import yaml
-from fastapi import HTTPException, APIRouter
+from fastapi import HTTPException, APIRouter, Request
 from fastapi.responses import JSONResponse
 from app.api_clients import k8s_shim_client
 from app.localAllocationManager.models import ServiceComponentAllocation, \
     ServiceComponentParameters, ServiceComponentNotAllocated
 from app.services import continuum as manager_utils
+from app.services import native_update
+from app.utils.tools import k8s_name
 from app.api_clients.llo_api_client import LLORESTClient
 from app.utils.log import get_app_logger
 from app.utils import errors
@@ -146,38 +148,69 @@ async def allocate_service_component(
 @router.put("/hlo_al/services/{service_id}")
 async def update_service_component(
         service_id: str, service_component: ServiceComponentAllocation,
-        scomponent_network_conf: LAModels.WgClientConf = None):
-    """Update the assigned Helm resource and report submission, not readiness."""
+        scomponent_network_conf: LAModels.WgClientConf = None,
+        request: Request = None):
+    """Update an existing assigned workload; acknowledgement is not readiness."""
     try:
-        existing = manager_utils.get_service_component_for_update(service_id, service_component.id)
-        if service_component.orchestration_type != "ServiceComponentHelm":
-            raise errors.InvalidArgumentError("PATCH is supported only for Helm workloads")
-        if existing.get("infrastructureElement") != service_component.infrastructure_element.id:
-            raise errors.InvalidArgumentError("PATCH cannot change the assigned infrastructure element")
-        if manager_utils.get_ie_llo_type(service_component.infrastructure_element.id) != "K8s":
-            raise errors.InvalidArgumentError("Helm workloads require a Kubernetes target")
-        cr = crdGenarator.CRDGenerator().generate_crd_object(
-            obj=service_component, service_id=service_id, obj_net=scomponent_network_conf)
+        context = manager_utils.get_update_context(service_id, service_component.id)
+        existing, backend = context["component"], context["backend"]
+        if backend != "helm" and request is not None:
+            # The shared CREATE model ignores unknown fields. For native UPDATE
+            # inspect supplied JSON before that can hide unsupported operations.
+            raw = await request.json()
+            if (not isinstance(raw, dict)
+                    or set(raw) - {"service_component", "scomponent_network_conf"}
+                    or not isinstance(raw.get("service_component"), dict)
+                    or set(raw["service_component"]) - set(ServiceComponentAllocation.model_fields)):
+                raise errors.InvalidArgumentError("Unsupported native update fields")
+        expected_type = {"helm": "ServiceComponentHelm", "docker": "ServiceComponentDocker",
+                         "k8s": "ServiceComponentK8s"}[backend]
+        if service_component.orchestration_type != expected_type:
+            raise errors.InvalidArgumentError("PATCH cannot change workload or execution backend")
+        infrastructure = context["infrastructure_element"]
+        if (service_component.infrastructure_element.id != infrastructure["id"]
+                or service_component.infrastructure_element.hostname != infrastructure["hostname"]
+                or service_component.llo_id != context["llo"]["id"]):
+            raise errors.InvalidArgumentError("PATCH cannot change the assigned infrastructure element or LLO")
+        if context["service"].get("hasOverlay"):
+            raise errors.InvalidArgumentError("Updates do not support HLO overlay networking")
+        if backend == "helm":
+            # Keep the existing local technology check and Helm generator contract.
+            if manager_utils.get_ie_llo_type(infrastructure["id"]) != "K8s":
+                raise errors.InvalidArgumentError("Helm workloads require a Kubernetes target")
+            cr = crdGenarator.CRDGenerator().generate_crd_object(
+                obj=service_component, service_id=service_id, obj_net=scomponent_network_conf)
+            name, spec = cr["metadata"]["name"], cr["spec"]
+        else:
+            if scomponent_network_conf is not None:
+                raise errors.InvalidArgumentError("Native PATCH cannot modify overlay configuration")
+            spec = native_update.native_update_spec(service_component, existing, ports=context["ports"])
+            name = f'aeros-{k8s_name(service_component.id.replace("urn:ngsi-ld:", ""))}'
     except errors.aeriosError as exc:
         raise _update_http_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
-        LLORESTClient().update_deployment(
-            service_component_name=cr["metadata"]["name"],
-            yaml_str=yaml.safe_dump(cr["spec"], sort_keys=False))
+        client = LLORESTClient()
+        if backend == "helm":
+            client.update_deployment(service_component_name=name,
+                                     yaml_str=yaml.safe_dump(spec, sort_keys=False))
+        else:
+            client.update_deployment(service_component_name=name,
+                                     yaml_str=yaml.safe_dump(spec, sort_keys=False),
+                                     llo_type=backend)
     except errors.aeriosError as exc:
         try:
             manager_utils.set_service_component_status(
                 service_id, service_component.id, aeros_c.ServiceComponentStatusEnum.FAILED)
         except Exception:
-            logger.exception("Failed to record failed Helm update for component %s", service_component.id)
+            logger.exception("Failed to record failed update for component %s", service_component.id)
         raise _update_http_error(exc) from exc
 
     manager_utils.set_service_component_status(
         service_id, service_component.id, aeros_c.ServiceComponentStatusEnum.RUNNING)
-    return {"status": "Helm update submitted"}
+    return {"status": "Helm update submitted" if backend == "helm" else "Native update submitted"}
 
 
 @router.get(

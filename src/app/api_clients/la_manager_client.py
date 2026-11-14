@@ -10,6 +10,7 @@ import requests
 from app.utils.decorators import catch_requests_exceptions
 from app.app_models.protobuf.generated import hlo_pb2 as hlo
 from app.localAllocationManager.models import ServiceComponentAllocation, InfrastructureElementCR
+from app.localAllocationManager.crdGenarator import CRDGenerator
 from app.utils.log import get_app_logger
 from app.utils.errors import InvalidArgumentError
 import app.services.continuum as c_utils
@@ -17,6 +18,7 @@ from app.api_clients import k8s_shim_client
 from app.localAllocationManager.models import WgClientConf  #, ServiceComponentAllocation
 from app.config import DEV
 import app.app_models.aeros_continuum as aerOS_c
+from app.services import native_update
 
 
 class HLOALClient:
@@ -169,19 +171,57 @@ class HLOALClient:
     @catch_requests_exceptions
     def request_update_scompenent(self, scomponent_allocation: hlo.ServiceComponent,
                                   service_id: str = ""):
-        """Update an assigned Helm workload through the existing domain API."""
-        if scomponent_allocation.containerType != "HelmChart":
-            raise InvalidArgumentError("PATCH is supported only for Helm workloads")
-        if not scomponent_allocation.infrastructure_element.id:
-            raise InvalidArgumentError("Helm updates require an existing assigned IE")
-        allocation = self._allocation_parameters(scomponent_allocation)
+        """Update the existing workload through its assigned domain's PUT API."""
         service_id = service_id or scomponent_allocation.service.id
+        allocation = self._update_parameters(scomponent_allocation, service_id)
         response = requests.put(
             url=f'{self.api_url}/hlo_al/services/{service_id}',
             json={"service_component": allocation.model_dump()},
             headers=self.headers, timeout=15, verify=False)
         response.raise_for_status()
         return response
+
+    def _update_parameters(self, component, service_id="", context=None):
+        """Validate an update snapshot before planning or dispatching domain PUT."""
+        service_id = service_id or component.service.id
+        if not service_id or component.service.id != service_id:
+            raise InvalidArgumentError("Update component does not belong to this service")
+        if not component.infrastructure_element.id:
+            raise InvalidArgumentError("Updates require an existing assigned IE")
+        context = context or c_utils.get_update_context(service_id, component.id)
+        if context["service"].get("hasOverlay"):
+            raise InvalidArgumentError("Updates do not support HLO overlay networking")
+        assigned = component.infrastructure_element
+        actual = context["infrastructure_element"]
+        domain = context["domain"]
+        llo = context["llo"]
+        if (assigned.id != actual["id"] or assigned.hostname != actual["hostname"]
+                or assigned.container_technology != actual["containerTechnology"]
+                or assigned.domain.id != domain["id"]
+                or assigned.low_level_orchestrator.id != llo["id"]
+                or (assigned.low_level_orchestrator.domain.id
+                    and assigned.low_level_orchestrator.domain.id != domain["id"])):
+            raise InvalidArgumentError("PATCH cannot change the existing IE or domain/LLO routing")
+        if not DEV and self.api_url.rstrip("/") != domain["publicUrl"].rstrip("/"):
+            raise InvalidArgumentError("PATCH must use the existing assigned domain")
+        try:
+            backend = native_update.classify_workload(
+                {"containerType": component.containerType, "containerImage": component.image},
+                assigned.container_technology)
+            if backend != context["backend"]:
+                raise InvalidArgumentError("PATCH cannot convert the existing workload backend")
+            allocation = self._allocation_parameters(component)
+            if backend != "helm":
+                native_update.native_update_spec(
+                    allocation, context["component"], ports=context["ports"])
+            else:
+                # Reuse the existing pure Helm validation before any plan is
+                # executed, so a late malformed Helm target cannot follow an
+                # already-dispatched native target.
+                CRDGenerator().generate_crd_object(allocation, service_id)
+        except ValueError as exc:
+            raise InvalidArgumentError(str(exc)) from exc
+        return allocation
 
     @catch_requests_exceptions
     def request_destroy_service_overlay(self, service_id: str):

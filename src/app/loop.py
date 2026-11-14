@@ -323,6 +323,7 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
     wg_dns_server_overlay_ip = None
     peer_overlay_ip = None
     overall_service_error = False
+    seen_updates = set()
 
     if has_overlay:
         logger.info(
@@ -391,9 +392,14 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
                           infrastructure_element.id)
 
         if service_component_status == aerOS_c.ServiceComponentStatusEnum.UPDATING:
-            if (allocation_component.new_allocated_service_component.containerType != "HelmChart"
-                    or not selected_ie_id):
-                raise errors.InvalidArgumentError("Helm updates require the existing assigned IE")
+            if not selected_ie_id:
+                raise errors.InvalidArgumentError("Updates require the existing assigned IE")
+            if scomponent_id in seen_updates:
+                raise errors.InvalidArgumentError("Multiple updates target the same component identity")
+            seen_updates.add(scomponent_id)
+            update_context = continuum.get_update_context(orchestrated_service_id, scomponent_id)
+            if selected_ie_id != update_context["infrastructure_element"]["id"]:
+                raise errors.InvalidArgumentError("PATCH cannot change the assigned infrastructure element")
 
         if DEV:
             logger.info(
@@ -427,6 +433,11 @@ def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
         )
 
         if service_component_status == aerOS_c.ServiceComponentStatusEnum.UPDATING:
+            # All updates are validated while building the complete plan. The
+            # client repeats the check against current state before domain PUT.
+            local_allocation_client._update_parameters(
+                allocation_component.new_allocated_service_component,
+                orchestrated_service_id, context=update_context)
             component_level_calls.append({
                 "client": local_allocation_client,
                 "method_name": "request_update_scompenent",

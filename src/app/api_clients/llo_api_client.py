@@ -8,7 +8,7 @@ import app.config as config
 from app.utils.log import get_app_logger
 from app.utils.decorators import catch_requests_exceptions
 from app.utils.tools import k8s_name
-from app.utils.errors import ServiceUnavailableError
+from app.utils.errors import ServiceUnavailableError, InvalidArgumentError
 from app.localAllocationManager.models import (ServiceComponentParameters,
                                                Port, CliArgs, EnvVars,
                                                WgClientConf)
@@ -90,14 +90,17 @@ class LLORESTClient:
         return response.status_code, response.json()
 
     @catch_requests_exceptions
-    def update_deployment(self, service_component_name: str, yaml_str: str) -> int:
-        """Submit only the existing Helm CR spec; SAFE LLO returns an empty 204."""
+    def update_deployment(self, service_component_name: str, yaml_str: str,
+                          llo_type: str = "helm") -> int:
+        """Submit an existing CR spec with an explicit, verified backend selector."""
+        if llo_type not in ("helm", "docker", "k8s"):
+            raise InvalidArgumentError("Unsupported LLO update selector")
         response = requests.patch(
-            f'{self.llo_rest_api_base_url}/{service_component_name}?type=helm',
+            f'{self.llo_rest_api_base_url}/{service_component_name}?type={llo_type}',
             data=yaml_str, headers=self.headers, timeout=15)
         response.raise_for_status()
         if response.status_code != 204:
-            raise ServiceUnavailableError("LLO did not acknowledge the Helm update with HTTP 204")
+            raise ServiceUnavailableError(f"LLO did not acknowledge the {llo_type} update with HTTP 204")
         return response.status_code
 
     @catch_requests_exceptions

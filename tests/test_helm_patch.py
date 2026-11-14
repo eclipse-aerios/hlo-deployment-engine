@@ -32,10 +32,24 @@ class HelmPatchTests(unittest.TestCase):
         self.context = load_runtime()
         self.rt = self.context.__enter__()
         self.addCleanup(self.context.__exit__, None, None, None)
-        self.persisted = dict(id=COMPONENT, service=SERVICE, containerType="HelmChart",
+        self.persisted = dict(id=COMPONENT, type="ServiceComponent", service=SERVICE, containerType="HelmChart",
                               serviceComponentStatus=UPDATING, infrastructureElement=IE)
         self.rt.cb.return_value.query_entity.return_value = self.persisted
         self.rt.cb.return_value.query_entity_attrs.return_value = {"containerTechnology": "Kubernetes"}
+        # UPDATE now verifies the existing assignment independently at every
+        # boundary. Retain the component return_value so rejection tests can
+        # still alter it, while supplying the real related entity identities.
+        domain = "urn:ngsi-ld:Domain:local"
+        entities = {
+            SERVICE: dict(id=SERVICE, type="Service", hasOverlay=False),
+            IE: dict(id=IE, type="InfrastructureElement", hostname="worker",
+                     containerTechnology="Kubernetes", domain=domain, lowLevelOrchestrator=LLO),
+            domain: dict(id=domain, type="Domain", publicUrl="https://original-domain"),
+            LLO: dict(id=LLO, type="LowLevelOrchestrator", domain=domain),
+        }
+        self.rt.cb.return_value.query_entity.side_effect = lambda entity_id, **kwargs: (
+            self.rt.cb.return_value.query_entity.return_value
+            if entity_id == COMPONENT else entities.get(entity_id))
 
     def allocation(self, **changes):
         return self.rt.models.ServiceComponentAllocation(**allocation_data(**changes))

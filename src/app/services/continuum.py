@@ -6,6 +6,7 @@ from app.app_models.aeros_continuum import ServiceComponentStatusEnum as status
 from app.app_models.aeros_continuum import ServiceActionTypeEnum
 from app.utils.log import get_app_logger
 from app.utils import errors
+from app.services import native_update
 
 logger = get_app_logger()
 
@@ -55,17 +56,65 @@ def check_service_component_exists(service_id: str,
 
 
 def get_service_component_for_update(service_id: str, scomponent_id: str):
-    """Validate update identity against the persisted component, without placement."""
+    """Validate persisted update identity and status without placement."""
     component = CBClient().query_entity(
         entity_id=scomponent_id, ngsild_params='format=simplified')
     if (not isinstance(component, dict) or component.get("id") != scomponent_id
-            or component.get("service") != service_id):
+            or component.get("type") != "ServiceComponent"
+            or component.get("service") != service_id
+            or not scomponent_id.startswith(service_id + ":Component:")
+            or not scomponent_id[len(service_id + ":Component:"):]):
         raise errors.ResourceNotFoundError("Service component does not belong to this service")
-    if component.get("containerType") != "HelmChart":
-        raise errors.InvalidArgumentError("PATCH is supported only for existing Helm workloads")
+    if component.get("containerType") not in (None, "", "Docker", "HelmChart"):
+        raise errors.InvalidArgumentError("Unsupported stored workload type for PATCH")
     if component.get("serviceComponentStatus") != status.UPDATING:
         raise errors.ConflictError("Service component is not awaiting an update")
     return component
+
+
+def get_update_context(service_id: str, scomponent_id: str):
+    """Resolve and verify the actual update assignment and destination domain."""
+    component = get_service_component_for_update(service_id, scomponent_id)
+    client = CBClient()
+    assigned_id = component.get("infrastructureElement")
+    if not isinstance(assigned_id, str) or not assigned_id or assigned_id == "urn:ngsi-ld:null":
+        raise errors.InvalidArgumentError("PATCH requires the existing assigned IE")
+
+    def entity(identifier, entity_type):
+        if not isinstance(identifier, str) or not identifier or identifier == "urn:ngsi-ld:null":
+            raise errors.InvalidArgumentError("PATCH has incomplete assignment routing")
+        value = client.query_entity(entity_id=identifier, ngsild_params='format=simplified')
+        if (not isinstance(value, dict) or value.get("id") != identifier
+                or value.get("type") != entity_type):
+            raise errors.InvalidArgumentError("PATCH has invalid assignment routing metadata")
+        return value
+
+    infrastructure = entity(assigned_id, "InfrastructureElement")
+    if not isinstance(infrastructure.get("hostname"), str) or not infrastructure["hostname"].strip():
+        raise errors.InvalidArgumentError("Assigned IE has no hostname")
+    backend = native_update.classify_workload(component, infrastructure.get("containerTechnology"))
+    domain = entity(infrastructure.get("domain"), "Domain")
+    llo = entity(infrastructure.get("lowLevelOrchestrator"), "LowLevelOrchestrator")
+    if llo.get("domain") != domain["id"]:
+        raise errors.InvalidArgumentError("Assigned IE and LLO belong to different domains")
+    native_update.validate_update_domain_url(domain.get("publicUrl"))
+    service = entity(service_id, "Service")
+    ports = []
+    if backend != "helm":
+        for item in component.get("networkPorts") or []:
+            port = entity(item, "NetworkPort") if isinstance(item, str) else item
+            if not isinstance(port, dict):
+                raise errors.InvalidArgumentError("Invalid persisted native port configuration")
+            number, protocol = port.get("portNumber"), port.get("portProtocol")
+            if isinstance(protocol, str):
+                protocol = protocol.upper()
+            if (isinstance(number, bool) or not isinstance(number, int)
+                    or not 1 <= number <= 65535 or protocol not in ("TCP", "UDP", "SCTP")):
+                raise errors.InvalidArgumentError("Invalid persisted native port configuration")
+            ports.append({"number": number, "protocol": protocol})
+    return {"component": component, "backend": backend,
+            "infrastructure_element": infrastructure, "domain": domain,
+            "llo": llo, "service": service, "ports": ports}
 
 
 def set_service_component_status(service_id, scomponent_id,
