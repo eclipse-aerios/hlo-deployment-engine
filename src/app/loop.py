@@ -79,11 +79,31 @@ async def run() -> None:
                 "NATS consumer loop crashed; restarting consumer")
 
 
+async def _on_error(ex: Exception) -> None:
+    logger.error("NATS client error: %s", ex)
+
+
+async def _on_disconnected() -> None:
+    logger.warning("NATS client disconnected")
+
+
+async def _on_reconnected() -> None:
+    logger.info("NATS client reconnected")
+
+
 async def _consume_forever() -> None:
     """
     Pull from NATS forever and delegate each message to the message processor.
     """
-    nc = await nats.connect(servers=consumer_config['bootstrap.servers'])
+    nc = await nats.connect(
+        servers=consumer_config['bootstrap.servers'],
+        name=consumer_config['client.id'],
+        connect_timeout=consumer_config['connect.timeout'],
+        max_reconnect_attempts=consumer_config['max.reconnect.attempts'],
+        error_cb=_on_error,
+        disconnected_cb=_on_disconnected,
+        reconnected_cb=_on_reconnected,
+    )
     try:
         js = nc.jetstream()
         await _ensure_stream(js)
