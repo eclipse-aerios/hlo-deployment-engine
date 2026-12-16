@@ -1,17 +1,23 @@
 """
 Component runtime control.
-Subscribe to Kafka and wait for events from HLO_ALLOCATOR msg.
+Subscribe to NATS and wait for events from HLO_ALLOCATOR msg.
 """
 import ipaddress
 import concurrent.futures
-from confluent_kafka import Consumer, KafkaException
+
+import nats
+from nats.errors import TimeoutError as NatsTimeoutError
+from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy, \
+    RetentionPolicy, StorageType, StreamConfig
+from nats.js.errors import NotFoundError
 
 from app.app_models import HLODeploymentEngineInput
-from app.config import consumer_config, CONSUMER_TOPIC, DEV
+from app.config import consumer_config, CONSUMER_TOPIC, STREAM_NAME, \
+    STREAM_SUBJECTS, DEV
 from app.services import continuum
 from app.utils.log import get_app_logger
 from app.utils import tools, errors
-from app.api_clients.kafka_client import parse_from_bytes
+from app.api_clients.nats_client import parse_from_bytes
 from app.api_clients.la_manager_client import HLOALClient, call_method
 from app.localAllocationManager import models as LAModels
 from app.api_clients import k8s_shim_client
@@ -25,63 +31,96 @@ if DEV:
 logger = get_app_logger()
 
 
-def run() -> None:
+async def _ensure_stream(js) -> None:
+    '''
+    Make sure the stream exists and covers CONSUMER_TOPIC (idempotent).
+    '''
+    subjects = list(STREAM_SUBJECTS)
+    if CONSUMER_TOPIC and CONSUMER_TOPIC not in subjects:
+        subjects.append(CONSUMER_TOPIC)
+
+    try:
+        info = await js.stream_info(STREAM_NAME)
+    except NotFoundError:
+        await js.add_stream(
+            StreamConfig(
+                name=STREAM_NAME,
+                subjects=subjects,
+                retention=RetentionPolicy.WORK_QUEUE,
+                storage=StorageType.FILE,
+            ))
+        logger.info("NATS stream %s created with subjects %s", STREAM_NAME,
+                    subjects)
+        return
+
+    existing = list(info.config.subjects or [])
+    if CONSUMER_TOPIC and CONSUMER_TOPIC not in existing:
+        info.config.subjects = existing + [CONSUMER_TOPIC]
+        await js.update_stream(info.config)
+        logger.info("NATS stream %s updated to include subject %s",
+                    STREAM_NAME, CONSUMER_TOPIC)
+
+
+async def run() -> None:
     """
-    Start the Kafka consumer runtime.
+    Start the NATS consumer runtime.
 
     This function owns the consumer lifecycle and restarts the consumer loop
     after unexpected failures, without using recursion.
     """
     while True:
-        consumer = Consumer(consumer_config)
-        consumer.subscribe([CONSUMER_TOPIC])
-        logger.info(
-            "Kafka consumer started and subscribed to topic %s",
-            CONSUMER_TOPIC,
-        )
-
         try:
-            _consume_forever(consumer)
+            await _consume_forever()
         except KeyboardInterrupt:
-            logger.info("Kafka consumer interrupted by user")
+            logger.info("NATS consumer interrupted by user")
             break
         except Exception:
             logger.exception(
-                "Kafka consumer loop crashed; restarting consumer")
-        finally:
-            logger.info("Closing Kafka consumer")
-            consumer.close()
+                "NATS consumer loop crashed; restarting consumer")
 
 
-def _consume_forever(consumer: Consumer) -> None:
+async def _consume_forever() -> None:
     """
-    Poll Kafka forever and delegate each message to the message processor.
+    Pull from NATS forever and delegate each message to the message processor.
     """
-    while True:
-        msg = consumer.poll(timeout=1.0)
+    nc = await nats.connect(servers=consumer_config['bootstrap.servers'])
+    try:
+        js = nc.jetstream()
+        await _ensure_stream(js)
 
-        if msg is None:
-            continue
+        # NATS JetStream durable consumers are scoped to the stream, not
+        # the subject, unlike Kafka's group.id (which is scoped per topic).
+        # Derive the durable name from the subject itself so each service's
+        # consumer on the shared HLO stream stays independent, with no
+        # separate GROUP_ID knob needed.
+        durable = f"{CONSUMER_TOPIC}-consumer"
 
-        if msg.error():
-            _handle_kafka_poll_error(msg)
+        sub = await js.pull_subscribe(
+            CONSUMER_TOPIC,
+            durable=durable,
+            stream=STREAM_NAME,
+            config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL,
+                                  ack_policy=AckPolicy.EXPLICIT),
+        )
+        logger.info(
+            "NATS consumer started and subscribed to subject %s",
+            CONSUMER_TOPIC,
+        )
 
-        _process_message(consumer, msg)
+        while True:
+            try:
+                msgs = await sub.fetch(1, timeout=1)
+            except NatsTimeoutError:
+                continue
+
+            for msg in msgs:
+                await _process_message(msg)
+    finally:
+        logger.info("Closing NATS consumer")
+        await nc.drain()
 
 
-def _handle_kafka_poll_error(msg) -> None:
-    """
-    Handle Kafka poll-level errors.
-
-    Raises:
-        KafkaException: for non-terminal Kafka poll errors that should restart the loop.
-    """
-    err = msg.error()
-    logger.error("Kafka consumer error: %s", err)
-    raise KafkaException(err)
-
-
-def _process_message(consumer: Consumer, msg) -> None:
+async def _process_message(msg) -> None:
     """
     Per-message safety boundary.
 
@@ -90,20 +129,20 @@ def _process_message(consumer: Consumer, msg) -> None:
     crash the whole consumer loop.
     """
     try:
-        _process_message_impl(consumer, msg)
+        await _process_message_impl(msg)
     except Exception:
         logger.exception(
-            "Unexpected uncaught failure while processing Kafka message")
-        consumer.commit(asynchronous=True)
+            "Unexpected uncaught failure while processing NATS message")
+        await msg.ack()
 
 
-def _process_message_impl(consumer: Consumer, msg) -> None:
-    event_data = msg.value()
+async def _process_message_impl(msg) -> None:
+    event_data = msg.data
     logger.info("Message received: %s", event_data)
 
     if not event_data:
-        logger.warning("Received empty message on Kafka topic, skipping")
-        consumer.commit(asynchronous=True)
+        logger.warning("Received empty message on NATS subject, skipping")
+        await msg.ack()
         return
 
     input_protbuf_msg = parse_from_bytes(event_data)
@@ -113,7 +152,7 @@ def _process_message_impl(consumer: Consumer, msg) -> None:
             "Received message with no service_component_allocations, skipping: %s",
             input_protbuf_msg,
         )
-        consumer.commit(asynchronous=True)
+        await msg.ack()
         return
 
     try:
@@ -123,7 +162,7 @@ def _process_message_impl(consumer: Consumer, msg) -> None:
     except errors.aeriosError as ex:
         logger.error("Execution plan build failed: %s", ex)
         _handle_plan_build_failure(input_protbuf_msg, ex)
-        consumer.commit(asynchronous=True)
+        await msg.ack()
         return
     if DEV:
         logger.info("Service-level calls in plan: %d",
@@ -133,7 +172,7 @@ def _process_message_impl(consumer: Consumer, msg) -> None:
     result = _execute_execution_plan(plan)
     _finalize_execution_result(plan, result)
 
-    consumer.commit(asynchronous=True)
+    await msg.ack()
 
 
 def _handle_plan_build_failure(input_protbuf_msg, ex: Exception) -> None:
