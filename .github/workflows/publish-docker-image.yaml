@@ -60,4 +60,3 @@ jobs:
           COMMIT_HASH=${{ github.sha }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
-

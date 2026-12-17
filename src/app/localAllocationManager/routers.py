@@ -5,6 +5,7 @@
   Exposes aerOS REST API for local service component allocation.
   aerOS OpenAPI: https://aeros-public.pages.aeros-project.eu/openapis/#/hlo_al
 '''
+import asyncio
 import threading
 import yaml
 from fastapi import HTTPException, APIRouter
@@ -26,16 +27,16 @@ logger = get_app_logger()
 m2m_hlo_token = k8s_shim_client.get_m2m_hlo_token()
 
 
-async def kafka_loop():
+async def nats_loop():
     '''
-    New thread for the kafka consumer
+    New thread for the NATS consumer
     '''
-    thread = threading.Thread(target=run, args=())
+    thread = threading.Thread(target=lambda: asyncio.run(run()), args=())
     thread.daemon = True  # Optional: makes the thread terminate when the main process does
     thread.start()
 
 
-router = APIRouter(on_startup=[kafka_loop])
+router = APIRouter(on_startup=[nats_loop])
 
 
 @router.post("/hlo_al/services/{service_id}",
