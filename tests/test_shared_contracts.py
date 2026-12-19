@@ -49,7 +49,7 @@ ENVELOPES = {
 LEGACY_DESCRIPTOR = bytes.fromhex(FIXTURE["descriptors"]["hlo_pb2"])
 LEGACY_POOL = descriptor_pool.DescriptorPool()
 LEGACY_POOL.AddSerializedFile(LEGACY_DESCRIPTOR)
-LEGACY_COMPONENT = message_factory.MessageFactory(LEGACY_POOL).GetPrototype(
+LEGACY_COMPONENT = message_factory.GetMessageClass(
     LEGACY_POOL.FindMessageTypeByName("ServiceComponent")
 )
 

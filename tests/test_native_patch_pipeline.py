@@ -97,7 +97,7 @@ with helm.load_patch_runtime(broker) as rt:
     targets = [identity for identity, entity in broker.entities.items()
                if entity.get('type') == 'ServiceComponent' and entity['serviceComponentStatus'] == helm.UPDATING]
     assert len(rt.producer.messages) == int(bool(targets))
-    wire = rt.producer.messages[0]['value'].hex() if targets else None
+    wire = rt.producer.messages[0]['payload'].hex() if targets else None
     assert [identity for identity, attrs in broker.patches] == targets
 print(json.dumps(dict(broker=broker.entities, before=before, fe_wire=wire,
                      targets=targets, scenario=scenario, fe_response=response)))
@@ -118,7 +118,7 @@ def query(entity_id, **kwargs):
 client.query_entity.side_effect = query
 client.query_entities.side_effect = lambda *args, **kwargs: [copy.deepcopy(e) for e in broker.values()
     if e.get('type') == 'ServiceComponent' and e.get('service') == 'urn:ngsi-ld:Service:abc123']
-service_id = da.KAFKA.parse_from_bytes(bytes.fromhex(payload['fe_wire'])).service.id
+service_id = da.NATS.parse_from_bytes(bytes.fromhex(payload['fe_wire'])).service.id
 with patch.object(da.NGSI, 'CBClient', return_value=client), \
      patch.object(da.NGSI, 'get_helm_candidate', side_effect=AssertionError('UPDATE must not discover candidates')):
     requirements = da.NGSI.create_hlo_allocator_py(service_id)
@@ -131,23 +131,34 @@ for item in requirements:
 requirements_ids = [entity['infrastructureElementRequirements'] for entity in broker.values()
                     if entity.get('type') == 'ServiceComponent']
 assert not set(queried).intersection(requirements_ids), queried
-payload['wire'] = da.KAFKA.create_hloallocator_output(requirements).SerializeToString().hex()
+payload['wire'] = da.NATS.create_hloallocator_output(requirements).SerializeToString().hex()
 print(json.dumps(payload))
 '''
 
 
 ALLOCATOR = r'''
-from unittest.mock import patch
-import test_helm_allocation as alloc
+import asyncio, os
+from unittest.mock import Mock, patch
+sys.path.insert(0, "src")
+os.environ["PRODUCER_TOPIC"] = "allocator2deployment"
+sys.modules["app.utils.log"] = Mock()
+from app.utils import nats_client, output2deployment
 payload = json.load(sys.stdin)
-message = alloc.ALLOCATOR.HLOAllocatorInput.FromString(bytes.fromhex(payload['wire']))
+message = nats_client.parse_from_bytes(bytes.fromhex(payload['wire']))
 expected = [item.service_component_definition.SerializeToString() for item in message.service_component_requirements]
-with patch.object(alloc.OUTPUT, 'CBClient') as client:
+with patch.object(output2deployment, 'CBClient') as client, patch.object(nats_client.nats, 'connect') as connect:
     client.return_value.query_entity.side_effect = lambda entity_id, **kwargs: payload['broker'][entity_id]
-    output = alloc.OUTPUT.create_service_component_allocation(message.service_component_requirements)
+    js = Mock(spec=nats_client.nats.js.JetStreamContext)
+    connect.return_value.jetstream = Mock(return_value=js)
+    js.stream_info.side_effect = nats_client.NotFoundError()
+    asyncio.run(nats_client.produce_message(message.service_component_requirements))
+    js.publish.assert_awaited_once()
+    subject, wire = js.publish.await_args.args
+    assert subject == 'allocator2deployment'
+output = nats_client.allocator.HLODeploymentEngineOutput.FromString(wire)
 actual = [item.new_allocated_service_component.SerializeToString() for item in output.service_component_allocations]
 assert actual == expected, 'Allocator must preserve every assigned native UPDATE byte'
-payload['wire'] = output.SerializeToString().hex()
+payload['wire'] = wire.hex()
 print(json.dumps(payload))
 '''
 
@@ -155,6 +166,8 @@ print(json.dumps(payload))
 DEPLOYMENT = r'''
 import asyncio, copy
 from unittest.mock import Mock, patch
+from nats.aio.client import Client
+from nats.aio.msg import Msg
 import requests, yaml
 import test_helm_deployment as de
 payload = json.load(sys.stdin)
@@ -190,8 +203,12 @@ with de.load_runtime() as rt:
         except rt.routers.HTTPException as exc:
             return http_response(exc.status_code, {'detail': exc.detail}, url)
         return http_response(200, result, url)
-    message = rt.envelopes.HLODeploymentEngineInput.FromString(bytes.fromhex(payload['wire']))
+    wire = bytes.fromhex(payload['wire'])
     tamper = payload['scenario'].get('invalid_plan')
+    invalid_plan = (tamper or payload['scenario'].get('overlay')
+                    or payload['scenario'].get('invalid_retained_protocol'))
+    if invalid_plan:
+        message = rt.loop.parse_from_bytes(wire)
     if tamper:
         last = message.service_component_allocations[-1].new_allocated_service_component
         if tamper == 'workload':
@@ -208,8 +225,7 @@ with de.load_runtime() as rt:
          patch.object(rt.client.requests, 'put', side_effect=domain_put), \
          patch.object(rt.client.requests, 'post', side_effect=AssertionError('UPDATE must not create')), \
          patch.object(rt.client.requests, 'delete', side_effect=AssertionError('UPDATE must not delete')):
-        if (payload['scenario'].get('invalid_plan') or payload['scenario'].get('overlay')
-                or payload['scenario'].get('invalid_retained_protocol')):
+        if invalid_plan:
             try:
                 rt.loop._build_execution_plan(message)
             except Exception as exc:
@@ -219,11 +235,15 @@ with de.load_runtime() as rt:
             assert not domain_calls and not llo_calls
             result = None
         else:
-            plan = rt.loop._build_execution_plan(message)
+            transport = Mock(spec=Client)
+            delivery = Msg(transport, subject='allocator2deployment', reply='ack.update', data=wire)
+            with patch.object(rt.loop, '_finalize_execution_result', wraps=rt.loop._finalize_execution_result) as finalize:
+                asyncio.run(rt.loop._process_message_impl(delivery))
+            transport.publish.assert_awaited_once_with('ack.update')
+            finalize.assert_called_once()
+            plan, result = finalize.call_args.args
             assert len(plan['component_level_calls']) == len(payload['targets'])
             assert all(call['method_name'] == 'request_update_scompenent' for call in plan['component_level_calls'])
-            result = rt.loop._execute_execution_plan(plan)
-            rt.loop._finalize_execution_result(plan, result)
 payload.update(domain_calls=domain_calls, llo_calls=llo_calls, writes=writes, result=result)
 print(json.dumps(payload))
 '''

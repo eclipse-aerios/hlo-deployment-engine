@@ -1,3 +1,14 @@
+# Copyright (c) 2024 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under
+# the terms of the Apache License, Version 2.0, which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
 #HLO deployment engine configuration
 image:
   repository: eclipseaerios/hlo-deployment-engine:v3.0.0
@@ -25,13 +36,11 @@ EnvVar:
   #LLO 
   llo_url: "http://aeriOS-llo-api.default.svc.cluster.local"
   llo_port: "8090"
-  #Redpanda
-  bootstrapServers: "redpanda-0.redpanda.redpanda.svc.cluster.local:9093"
-  groupId: "python-consumer"
-  autoOffsetReset: "earliest"
+  #NATS JetStream
+  bootstrapServers: "nats://nats.nats.svc.cluster.local:4222"
   consumerTopic: "allocator2deployment"
   #aeriOS-k8s-shim
-  k8sShimUrl: "http://aeriOS-k8s-shim-service.default.svc.cluster.local"
+  k8sShimUrl: "http://aerios-k8s-shim-service.default.svc.cluster.local"
   k8sShimPort: "8085"
   overlay_subnet: "10.13.13.0"
 

@@ -1,3 +1,14 @@
+# Copyright (c) 2024 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under
+# the terms of the Apache License, Version 2.0, which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
 '''
   Local Allocation Manager. 
   LCM of locally deployed service components. 
@@ -5,6 +16,8 @@
   Exposes aerOS REST API for local service component allocation.
   aerOS OpenAPI: https://aeros-public.pages.aeros-project.eu/openapis/#/hlo_al
 '''
+import asyncio
+from contextlib import asynccontextmanager
 import threading
 import yaml
 from fastapi import HTTPException, APIRouter, Request
@@ -29,16 +42,18 @@ logger = get_app_logger()
 m2m_hlo_token = k8s_shim_client.get_m2m_hlo_token()
 
 
-async def kafka_loop():
+@asynccontextmanager
+async def nats_loop(app):
     '''
-    New thread for the kafka consumer
+    New thread for the NATS consumer
     '''
-    thread = threading.Thread(target=run, args=())
+    thread = threading.Thread(target=lambda: asyncio.run(run()), args=())
     thread.daemon = True  # Optional: makes the thread terminate when the main process does
     thread.start()
+    yield
 
 
-router = APIRouter(on_startup=[kafka_loop])
+router = APIRouter(lifespan=nats_loop)
 
 
 def _update_http_error(exc):

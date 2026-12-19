@@ -1,3 +1,14 @@
+# Copyright (c) 2024 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under
+# the terms of the Apache License, Version 2.0, which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
 '''
     Docstring
 '''
@@ -13,9 +24,7 @@ logger.info('CB_URL: %s', config.CB_URL)
 logger.info('CB_PORT: %s', config.CB_PORT)
 logger.info('LLO_URL: %s', config.LLO_REST_URL)
 logger.info('LLO_PORT: %s', config.LLO_REST_PORT)
-# logger.info("REDPANDA BROKER: %s", config.consumer_config['bootstrap.servers'])
-# logger.info("GROUP_ID: %s", config.consumer_config['group.id'])
-# logger.info("OFFSET_RESET: %s", config.consumer_config['auto.offset.reset'])
+logger.info("NATS BROKER: %s", config.consumer_config['bootstrap.servers'])
 logger.info("CONSUMER_TOPIC: %s", config.CONSUMER_TOPIC)
 logger.info("TOKEN_URL: %s", config.TOKEN_URL)
 

@@ -20,7 +20,7 @@ VALUES = {"replicaCount": 2, "enabled": True, "service": {"ports": [80, 443]}}
 
 @contextmanager
 def load_runtime():
-    """Import the real deployment modules without Kafka startup, logging or token IO."""
+    """Import the real deployment modules without NATS startup, logging or token IO."""
     modules = {}
     for name, path in {
         "app": "src/app", "app.api_clients": "src/app/api_clients",
@@ -42,9 +42,6 @@ def load_runtime():
     shim.allocate_subnet = Mock()
     shim.delete_wireguard_overlay_allocation = Mock()
     modules[shim.__name__] = shim
-    kafka = types.ModuleType("app.api_clients.kafka_client")
-    kafka.parse_from_bytes = Mock()
-    modules[kafka.__name__] = kafka
     with patch.dict(sys.modules, modules):
         def load(name):
             return importlib.import_module(name)
