@@ -42,3 +42,9 @@ class ConflictError(aeriosError):
 
 class ServiceUnavailableError(aeriosError):
     """503 Service Unavailable"""
+
+
+class DeletePersistenceError(ServiceUnavailableError):
+    """Removal state needs reconciliation before the service can be finalized."""
+
+    detail = "LLO confirmed deletion but Orion-LD finalization failed"

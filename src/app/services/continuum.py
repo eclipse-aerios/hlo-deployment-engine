@@ -128,19 +128,24 @@ def get_update_context(service_id: str, scomponent_id: str):
             "llo": llo, "service": service, "ports": ports}
 
 
+def _patch_lifecycle_entity(entity_id, data, check_delete_write):
+    code = CBClient().patch_entity(entity_id=entity_id, upd_object=data)
+    if check_delete_write and code != 204:
+        raise errors.DeletePersistenceError(f"Orion-LD PATCH for {entity_id} returned {code}")
+
+
 def set_service_component_status(service_id, scomponent_id,
-                                 scomponent_status: str):
+                                 scomponent_status: str, *, check_delete_write=False):
     """
         Set the status for a service component in CB
     """
-    cb_client = CBClient()
     data = {
         "serviceComponentStatus": {
             "type": "Relationship",
             "object": scomponent_status
         }
     }
-    cb_client.patch_entity(entity_id=scomponent_id, upd_object=data)
+    _patch_lifecycle_entity(scomponent_id, data, check_delete_write)
 
 
 def set_service_component_status_attr(service_id, scomponent_id,
@@ -156,20 +161,19 @@ def set_service_component_status_attr(service_id, scomponent_id,
                                 upd_object=data)
 
 
-def set_service_component_ie(service_id, scomponent_id, allocated_ie_id: str):
+def set_service_component_ie(service_id, scomponent_id, allocated_ie_id: str, *, check_delete_write=False):
     """
         Update IE for Service Component
         Create relationship upon allocation
         Delete relationship upon deallocation
     """
-    cb_client = CBClient()
     data = {
         "infrastructureElement": {
             "type": "Relationship",
             "object": allocated_ie_id
         }
     }
-    cb_client.patch_entity(entity_id=scomponent_id, upd_object=data)
+    _patch_lifecycle_entity(scomponent_id, data, check_delete_write)
 
 
 def set_service_component_ie_attr(service_id, scomponent_id,
@@ -422,15 +426,14 @@ def service_handled(entity_id: str, action_type: str):
 
 
 def set_service_status(service_id: str,
-                       action_type: ServiceActionTypeEnum) -> None:
+                       action_type: ServiceActionTypeEnum, *, check_delete_write=False) -> None:
     """
     Set the action type for a service entity in the Context Broker.
 
     :param service_id: NGSI-LD service entity ID
     :param action_type: ServiceActionTypeEnum value to set
     """
-    cb_client = CBClient()
 
     data = {"actionType": {"type": "Property", "value": action_type}}
 
-    cb_client.patch_entity(entity_id=service_id, upd_object=data)
+    _patch_lifecycle_entity(service_id, data, check_delete_write)

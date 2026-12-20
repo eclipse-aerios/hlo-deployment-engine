@@ -23,7 +23,7 @@ from app.app_models.protobuf.generated import hlo_pb2 as hlo
 from app.localAllocationManager.models import ServiceComponentAllocation, InfrastructureElementCR
 from app.localAllocationManager.crdGenarator import CRDGenerator
 from app.utils.log import get_app_logger
-from app.utils.errors import InvalidArgumentError
+from app.utils.errors import DeletePersistenceError, InvalidArgumentError
 import app.services.continuum as c_utils
 from app.api_clients import k8s_shim_client
 from app.localAllocationManager.models import WgClientConf  #, ServiceComponentAllocation
@@ -71,6 +71,13 @@ class HLOALClient:
                                    headers=self.headers,
                                    timeout=15,
                                    verify=False)
+        if response.status_code == 503:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict) and body.get("detail") == DeletePersistenceError.detail:
+                raise DeletePersistenceError(DeletePersistenceError.detail)
         response.raise_for_status()
         return response.status_code
 

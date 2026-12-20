@@ -334,27 +334,19 @@ async def deallocate_scomponents(service_id: str, service_component_id: str):
     status_code = llo_client.request_delete_deployment(
         scomponent_id=service_component_id, llo_type=llo_type)
 
-    if llo_type == "helm" and status_code not in (200, 204):
-        raise HTTPException(status_code=502, detail="LLO failed to delete the Helm resource")
+    if status_code not in (200, 204):
+        raise HTTPException(status_code=502, detail=f"LLO {llo_type} DELETE returned {status_code}")
 
-    # logger.info('LLO REST API Response for service: %s, the component:',
-    #             service_id)
-    # logger.info(service_component_id)
-    logger.info("Response status from delete is %s", status_code)
-
-    # TODO:
-    # Check response from LLO, no response or status code is returned
-    # if status_code == 200:
-
-    # FIXME: We need to tell if it comes from deallocate, as at that case we whould not update service status
-    # because it is a race condition with new HLO-LA who will update the last
-    manager_utils.set_service_component_status(
-        service_id=service_id,
-        scomponent_id=service_component_id,
-        scomponent_status=aeros_c.ServiceComponentStatusEnum.FINISHED)
-    manager_utils.set_service_component_ie(service_id=service_id,
-                                           scomponent_id=service_component_id,
-                                           allocated_ie_id="urn:ngsi-ld:null")
+    try:
+        manager_utils.set_service_component_status(
+            service_id=service_id, scomponent_id=service_component_id,
+            scomponent_status=aeros_c.ServiceComponentStatusEnum.FINISHED, check_delete_write=True)
+        manager_utils.set_service_component_ie(
+            service_id=service_id, scomponent_id=service_component_id,
+            allocated_ie_id="urn:ngsi-ld:null", check_delete_write=True)
+    except Exception as exc:
+        logger.exception("LLO removed %s but Orion-LD finalization failed", service_component_id)
+        raise HTTPException(status_code=503, detail=errors.DeletePersistenceError.detail) from exc
     return {"status": "Service component deallocated"}
 
 

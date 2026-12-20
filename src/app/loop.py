@@ -316,35 +316,8 @@ def _handle_plan_build_failure_destroying(service_id, allocations) -> None:
     Destroy planning failed before execution.
     Revert service/components back to deployed/running state.
     """
-    for allocation_component in allocations:
-        scomponent_id = allocation_component.new_allocated_service_component.id
-
-        try:
-            continuum.set_service_component_status(
-                service_id=service_id,
-                scomponent_id=scomponent_id,
-                scomponent_status=aerOS_c.ServiceComponentStatusEnum.RUNNING,
-            )
-            logger.warning(
-                "Reverted component %s to RUNNING after destroy plan-build failure",
-                scomponent_id,
-            )
-        except errors.aeriosError as status_ex:
-            logger.error(
-                "Failed to revert component %s to RUNNING: %s",
-                scomponent_id,
-                status_ex,
-            )
-        except Exception:
-            logger.exception(
-                "Unexpected error while reverting component %s to RUNNING",
-                scomponent_id,
-            )
-
-    # service-level revert to DEPLOYED
-    continuum.set_service_status(
-        service_id=service_id,
-        action_type=aerOS_c.ServiceActionTypeEnum.DEPLOYED)
+    ids = [item.new_allocated_service_component.id for item in allocations]
+    _finalize_delete(service_id, [], ids, rollback=True)
 
 
 def _build_execution_plan(input_protbuf_msg: HLODeploymentEngineInput) -> dict:
@@ -855,6 +828,7 @@ def _execute_execution_plan(plan):
                     result["component_level_results"].append({
                         "service_component_id":
                         scomponent_id,
+                        "delete_persistence_failed": isinstance(ex, errors.DeletePersistenceError),
                         "success":
                         False,
                         "operation":
@@ -935,11 +909,8 @@ def _finalize_execution_result(plan, result) -> None:
             )
 
         elif action_type == aerOS_c.ServiceActionTypeEnum.DESTROYING:
-            _revert_all_planned_components_to_running(plan)
-            continuum.set_service_status(
-                service_id=service_id,
-                action_type=aerOS_c.ServiceActionTypeEnum.DEPLOYED,
-            )
+            _finalize_delete(service_id, [], [item["service_component_id"]
+                                              for item in plan.get("component_level_calls", [])], rollback=True)
 
         else:
             logger.warning(
@@ -1003,44 +974,10 @@ def _finalize_execution_result(plan, result) -> None:
             )
 
     elif action_type == aerOS_c.ServiceActionTypeEnum.DESTROYING:
-        for scomponent_id in succeeded_components:
-            try:
-                continuum.set_service_component_status(
-                    service_id=service_id,
-                    scomponent_id=scomponent_id,
-                    scomponent_status=aerOS_c.ServiceComponentStatusEnum.
-                    FINISHED,
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to mark component %s as REMOVED after destroy success",
-                    scomponent_id,
-                )
-
-        for scomponent_id in failed_components:
-            try:
-                continuum.set_service_component_status(
-                    service_id=service_id,
-                    scomponent_id=scomponent_id,
-                    scomponent_status=aerOS_c.ServiceComponentStatusEnum.
-                    RUNNING,
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to revert component %s to RUNNING after destroy failure",
-                    scomponent_id,
-                )
-
-        if failed_components:
-            continuum.set_service_status(
-                service_id=service_id,
-                action_type=aerOS_c.ServiceActionTypeEnum.DEPLOYED,
-            )
-        else:
-            continuum.set_service_status(
-                service_id=service_id,
-                action_type=aerOS_c.ServiceActionTypeEnum.FINISHED,
-            )
+        unresolved = {item["service_component_id"] for item in result["component_level_results"]
+                      if item.get("delete_persistence_failed")}
+        _finalize_delete(service_id, succeeded_components,
+                         [cid for cid in failed_components if cid not in unresolved], unresolved)
 
     else:
         logger.warning(
@@ -1069,20 +1006,22 @@ def _mark_all_planned_components_failed(plan) -> None:
             )
 
 
-def _revert_all_planned_components_to_running(plan) -> None:
-    service_id = plan["service_id"]
-
-    for call in plan.get("component_level_calls", []):
-        scomponent_id = call["service_component_id"]
-        try:
-            continuum.set_service_component_status(
-                service_id=service_id,
-                scomponent_id=scomponent_id,
-                scomponent_status=aerOS_c.ServiceComponentStatusEnum.RUNNING,
-            )
-        except Exception:
-            logger.exception(
-                "Failed to revert component %s to RUNNING for service %s",
-                scomponent_id,
-                service_id,
-            )
+def _finalize_delete(service_id, removed, rejected, unresolved=(), *, rollback=False):
+    """Finish independent writes, withholding the service outcome on persistence failure."""
+    pending = list(unresolved)
+    statuses = aerOS_c.ServiceComponentStatusEnum
+    for component_ids, status in ((removed, statuses.FINISHED), (rejected, statuses.RUNNING)):
+        for component_id in component_ids:
+            try:
+                continuum.set_service_component_status(
+                    service_id=service_id, scomponent_id=component_id,
+                    scomponent_status=status, check_delete_write=True)
+            except Exception:
+                pending.append(component_id)
+                logger.exception("Could not persist DELETE outcome for %s", component_id)
+    if pending:
+        raise errors.DeletePersistenceError(f"DELETE of {service_id} needs reconciliation for {pending}")
+    actions = aerOS_c.ServiceActionTypeEnum
+    continuum.set_service_status(service_id=service_id,
+                                 action_type=actions.DEPLOYED if rejected or rollback else actions.FINISHED,
+                                 check_delete_write=True)

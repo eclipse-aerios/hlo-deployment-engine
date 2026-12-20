@@ -166,6 +166,40 @@ class ConsumerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(dispatch.call_args.args[1], "request_deallocate_scompenent")
                     self.assertEqual(dispatch.call_args.args[2]["service_component_id"], COMPONENT)
                 component.assert_called_once_with(service_id=SERVICE, scomponent_id=COMPONENT,
-                                                  scomponent_status=final)
-                service.assert_called_once_with(service_id=SERVICE, action_type=service_action)
+                                                  scomponent_status=final, **({"check_delete_write": True} if action == "DESTROYING" else {}))
+                service.assert_called_once_with(service_id=SERVICE, action_type=service_action, **({"check_delete_write": True} if action == "DESTROYING" else {}))
                 self.nc.publish.assert_awaited_once_with("ack.1")
+
+    async def test_unresolved_delete_is_acknowledged_without_service_finalization(self):
+        # The existing ACK policy avoids replaying a possibly completed removal.
+        # Orion-LD reconciliation is separate from LLO execution.
+        state = self.loop.continuum
+        for failure_at in ("domain", "component", "service"):
+            with (self.subTest(failure_at=failure_at),
+                  patch.object(state, "get_service_action_type", return_value=("DESTROYING", False)),
+                  patch.object(state, "get_service_component_status", return_value=self.status.REMOVING),
+                  patch.object(state, "get_domain_url", return_value=("https://domain", "key")),
+                  patch.object(state, "set_service_component_status") as component,
+                  patch.object(state, "set_service_status") as service,
+                  patch.object(self.loop, "call_method") as dispatch):
+                writer = {"domain": dispatch, "component": component, "service": service}[failure_at]
+                writer.side_effect = self.loop.errors.DeletePersistenceError("Orion-LD rejected the write")
+                self.nc.publish.reset_mock()
+
+                msg = self.delivery()
+                await self.loop._process_message(msg)
+
+                dispatch.assert_called_once()
+                self.assertTrue(msg.is_acked)
+                self.nc.publish.assert_awaited_once_with("ack.1")
+                if failure_at == "domain":
+                    component.assert_not_called()
+                else:
+                    component.assert_called_once_with(
+                        service_id=SERVICE, scomponent_id=COMPONENT,
+                        scomponent_status=self.status.FINISHED, check_delete_write=True)
+                if failure_at == "service":
+                    service.assert_called_once_with(
+                        service_id=SERVICE, action_type="FINISHED", check_delete_write=True)
+                else:
+                    service.assert_not_called()
